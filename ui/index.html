@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Code Intel</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="root">
+        <select id="root" title="Code base"></select>
+        <button id="open" class="ghost" title="Open another code base">Open folder…</button>
+      </div>
+      <div class="status">
+        <span id="pill" class="pill">stopped</span>
+        <span id="facts" class="facts"></span>
+      </div>
+      <div class="actions">
+        <button id="start">Load</button>
+        <button id="stop" class="ghost">Stop</button>
+        <button id="reload" class="ghost" title="Re-read the projects (MSBuild) and rebuild the index">Rebuild</button>
+        <button id="settingsBtn" class="ghost icon" title="Settings">⚙</button>
+      </div>
+    </header>
+
+    <section id="settings" class="settings" hidden>
+      <label>Stop the Roslyn service after <input id="idle" type="number" min="0" max="1440" /> minutes without use (0 = never)</label>
+      <label>Code bases loaded at once <input id="maxServers" type="number" min="1" max="4" /></label>
+      <p class="muted" id="agentToolsNote"></p>
+    </section>
+
+    <div id="notice" class="notice" hidden></div>
+
+    <main class="main">
+      <aside class="side">
+        <input id="search" type="search" placeholder="Find a type or member (name, Type.Member, CamelCase initials)…" autocomplete="off" spellcheck="false" />
+        <div id="results" class="results"></div>
+        <div class="fences">
+          <div class="fences-head">
+            <h3>Fences</h3>
+            <button id="newFence" class="ghost small" title="Draw a fence from the selected symbol" disabled>+ from selection</button>
+          </div>
+          <div id="fenceList"></div>
+        </div>
+      </aside>
+      <section id="detail" class="detail">
+        <div class="empty" id="welcome">
+          <h2>C# code, as the compiler sees it</h2>
+          <p>Agents ask through the <b>code-intel_*</b> tools (find, info, body, refs, calls, fence, impact, diagnostics, rename). Here you can ask the same questions.</p>
+          <p class="muted">The Roslyn service starts on first use and stops after a while without use. The first load of a code base reads its projects with MSBuild; later loads reuse a saved index and re-read only changed files.</p>
+          <div id="notes" class="notes"></div>
+        </div>
+      </section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

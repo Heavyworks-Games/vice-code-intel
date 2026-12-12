@@ -1,0 +1,24 @@
+{
+  "id": "code-intel",
+  "name": "Code Intel",
+  "version": "0.1.0",
+  "description": "C# code questions answered by the compiler (Roslyn) for AI agents: find, references with read/write, callers, fences around a topic, change impact with the tests to run, diagnostics and safe rename. No grep, no whole files.",
+  "author": "HeavyWorks Games",
+  "icon": "icon.svg",
+  "repository": "https://github.com/Heavyworks-Games/vice-code-intel",
+  "backend": "backend.js",
+  "backgroundStart": true,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Code Intel"
+  },
+  "titlebar": {
+    "title": "Code Intel",
+    "pinned": false
+  },
+  "permissions": ["filesystem", "shell"],
+  "uses": ["agent-tools"],
+  "engines": {
+    "vice": ">=0.2.0"
+  }
+}
