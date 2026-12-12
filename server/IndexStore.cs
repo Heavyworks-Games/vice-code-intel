@@ -6,7 +6,7 @@ namespace CodeIntel;
 /// <summary>Saves the symbol graph between runs (compact binary, strings stored once), so a restart only re-reads changed files.</summary>
 static class IndexStore
 {
-    const int Version = 4;
+    const int Version = 6;
 
     public static void Save(CodeIndex index, string path, string key)
     {
@@ -25,7 +25,7 @@ static class IndexStore
             }
             // collect strings first
             var syms = index.Symbols.Values.ToList();
-            foreach (var s in syms) { S(s.Id); S(s.Kind); S(s.Name); S(s.Display); S(s.ContainerId); S(s.Namespace); S(s.Project); foreach (var l in s.Locs) { S(l.File); S(l.Hash); } }
+            foreach (var s in syms) { S(s.Id); S(s.Kind); S(s.Name); S(s.Display); S(s.ContainerId); S(s.Namespace); S(s.Project); foreach (var l in s.Locs) { S(l.File); S(l.Hash); } foreach (var a in s.Attrs) S(a); foreach (var b in s.Bases) S(b); }
             foreach (var f in index.Files.Values) { S(f.Path); S(f.Project); S(f.Hash); foreach (var d in f.Declared) S(d); foreach (var e in f.Edges) { S(e.From); S(e.To); } }
             foreach (var t in index.TestProjects) S(t);
 
@@ -42,6 +42,9 @@ static class IndexStore
                 w.Write((byte)((s.IsType ? 1 : 0) | (s.IsTest ? 2 : 0)));
                 w.Write(s.Locs.Count);
                 foreach (var l in s.Locs) { w.Write(S(l.File)); w.Write(l.Line); w.Write(l.Start); w.Write(l.End); w.Write(S(l.Hash)); }
+                w.Write((ushort)s.Mods); w.Write(s.Cx);
+                w.Write(s.Attrs.Count); foreach (var a in s.Attrs) w.Write(S(a));
+                w.Write(s.Bases.Count); foreach (var b in s.Bases) w.Write(S(b));
             }
             w.Write(index.Files.Count);
             foreach (var f in index.Files.Values)
@@ -81,6 +84,9 @@ static class IndexStore
                 s.IsTest = (flags & 2) != 0;
                 var nl = r.ReadInt32();
                 for (var j = 0; j < nl; j++) s.Locs.Add(new Loc { File = S(), Line = r.ReadInt32(), Start = r.ReadInt32(), End = r.ReadInt32(), Hash = S() });
+                s.Mods = (Mod)r.ReadUInt16(); s.Cx = r.ReadInt32();
+                var na = r.ReadInt32(); for (var j = 0; j < na; j++) s.Attrs.Add(S());
+                var nb = r.ReadInt32(); for (var j = 0; j < nb; j++) s.Bases.Add(S());
                 index.Symbols[s.Id] = s;
             }
             var nf = r.ReadInt32();

@@ -1,8 +1,8 @@
 {
   "id": "roslyn",
   "name": "Roslyn C#",
-  "version": "0.2.0",
-  "description": "C# code questions answered by the compiler (Roslyn) for AI agents: find, references with read/write, callers, fences around a topic, change impact with the tests to run, diagnostics and safe rename. No grep, no whole files.",
+  "version": "0.3.0",
+  "description": "C# code questions answered by the compiler (Roslyn) for AI agents: find, references with read/write, callers, fences around a topic, change impact with the tests to run, dead code, per-frame (Update) cost, architecture rules, member-level diffs, diagnostics and safe rename; plus a code map you can walk. No grep, no whole files.",
   "author": "HeavyWorks Games",
   "icon": "icon.svg",
   "repository": "https://github.com/Heavyworks-Games/vice-roslyn",

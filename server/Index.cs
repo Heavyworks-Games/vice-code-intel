@@ -8,6 +8,13 @@ namespace CodeIntel;
 
 enum EdgeKind : byte { Call, Read, Write, Create, Ref, Type, Inherit, Implement, Override }
 
+[Flags]
+enum Mod : ushort
+{
+    None = 0, Public = 1, Internal = 2, Protected = 4, Private = 8, Static = 16, Abstract = 32, Virtual = 64, Override = 128,
+    Sealed = 256, ReadOnly = 512, Async = 1024, Extern = 2048, Const = 4096, Partial = 8192, Implements = 16384,
+}
+
 sealed class Loc
 {
     public required string File;
@@ -30,6 +37,12 @@ sealed class Sym
     public bool IsType;
     public bool IsTest;
     public List<Loc> Locs = new();
+    public List<string> Attrs = new();  // attribute names without "Attribute" (SerializeField, Test, MenuItem, ...)
+    public Mod Mods;
+    public int Cx;                      // cyclomatic complexity of the body (members with code)
+    public List<string> Bases = new();  // types: the base class chain, outside code included (UnityEngine.MonoBehaviour, ...)
+    public bool Has(Mod m) => (Mods & m) != 0;
+    public int Lines => Locs.Sum(l => Math.Max(1, l.End - l.Start + 1));
     public Loc Main => Locs.OrderBy(l => l.File, StringComparer.OrdinalIgnoreCase).ThenBy(l => l.Line).First();
     public string Hash => Locs.Count == 1 ? Locs[0].Hash : CodeIndex.Sha(string.Join("|", Locs.Select(l => l.Hash).OrderBy(h => h, StringComparer.Ordinal)));
 }
@@ -187,7 +200,13 @@ sealed class CodeIndex
                 ProjectId = project.Id,
                 IsType = s is INamedTypeSymbol,
                 IsTest = s is IMethodSymbol && s.GetAttributes().Any(a => a.AttributeClass != null && TestAttributes.Contains(a.AttributeClass.Name)),
+                Attrs = s.GetAttributes().Select(a => a.AttributeClass?.Name).Where(n => n != null).Select(n => n!.EndsWith("Attribute") ? n[..^9] : n).Distinct().ToList(),
+                Mods = ModsOf(s, node),
+                Cx = Complexity(node),
             };
+            if (s is INamedTypeSymbol nt)
+                for (var b = nt.BaseType; b != null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+                    sym.Bases.Add(b.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.WithGenericsOptions(SymbolDisplayGenericsOptions.None)));
             sym.Locs.Add(loc);
             result.Syms.Add(sym);
             rec.Declared.Add(id);
@@ -355,6 +374,75 @@ sealed class CodeIndex
         return result;
     }
 
+    static Mod ModsOf(ISymbol s, SyntaxNode node)
+    {
+        var m = s.DeclaredAccessibility switch
+        {
+            Accessibility.Public => Mod.Public, Accessibility.Internal => Mod.Internal, Accessibility.Private => Mod.Private,
+            Accessibility.Protected or Accessibility.ProtectedOrInternal or Accessibility.ProtectedAndInternal => Mod.Protected, _ => Mod.None,
+        };
+        if (s.IsStatic) m |= Mod.Static;
+        if (s.IsAbstract) m |= Mod.Abstract;
+        if (s.IsVirtual) m |= Mod.Virtual;
+        if (s.IsOverride) m |= Mod.Override;
+        if (s.IsSealed) m |= Mod.Sealed;
+        if (s.IsExtern) m |= Mod.Extern;
+        if (s is IFieldSymbol { IsReadOnly: true }) m |= Mod.ReadOnly;
+        if (s is IFieldSymbol { IsConst: true }) m |= Mod.Const;
+        if (s is IMethodSymbol { IsAsync: true }) m |= Mod.Async;
+        if (node is MemberDeclarationSyntax md && md.Modifiers.Any(SyntaxKind.PartialKeyword)) m |= Mod.Partial;
+        if (ImplementsInterface(s)) m |= Mod.Implements;
+        return m;
+    }
+
+    /// <summary>True when a member implements a member of any interface, in the code or outside it (IDisposable.Dispose, IComparable...).</summary>
+    static bool ImplementsInterface(ISymbol s)
+    {
+        if (s is not (IMethodSymbol or IPropertySymbol or IEventSymbol)) return false;
+        switch (s)
+        {
+            case IMethodSymbol { ExplicitInterfaceImplementations.Length: > 0 }:
+            case IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 }:
+            case IEventSymbol { ExplicitInterfaceImplementations.Length: > 0 }:
+                return true;
+        }
+        var type = s.ContainingType;
+        if (type == null || type.AllInterfaces.Length == 0) return false;
+        foreach (var i in type.AllInterfaces)
+            foreach (var m in i.GetMembers(s.Name))
+                if (SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(m), s)) return true;
+        return false;
+    }
+
+    /// <summary>McCabe: 1 + every place the code can branch. Types get 0 (their members count).</summary>
+    static int Complexity(SyntaxNode node)
+    {
+        if (node is BaseTypeDeclarationSyntax or BaseFieldDeclarationSyntax or VariableDeclaratorSyntax or EnumMemberDeclarationSyntax or DelegateDeclarationSyntax) return 0;
+        var cx = 1;
+        foreach (var n in node.DescendantNodes(d => d is not (LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)))
+            switch (n.Kind())
+            {
+                case SyntaxKind.IfStatement:
+                case SyntaxKind.WhileStatement:
+                case SyntaxKind.DoStatement:
+                case SyntaxKind.ForStatement:
+                case SyntaxKind.ForEachStatement:
+                case SyntaxKind.ForEachVariableStatement:
+                case SyntaxKind.CaseSwitchLabel:
+                case SyntaxKind.CasePatternSwitchLabel:
+                case SyntaxKind.SwitchExpressionArm:
+                case SyntaxKind.CatchClause:
+                case SyntaxKind.ConditionalExpression:
+                case SyntaxKind.LogicalAndExpression:
+                case SyntaxKind.LogicalOrExpression:
+                case SyntaxKind.CoalesceExpression:
+                case SyntaxKind.CoalesceAssignmentExpression:
+                    cx++;
+                    break;
+            }
+        return cx;
+    }
+
     static string MemberKey(MemberDeclarationSyntax m) => m switch
     {
         MethodDeclarationSyntax x => x.Identifier.Text + x.ParameterList,
@@ -430,6 +518,10 @@ sealed class CodeIndex
                 existing.Locs.RemoveAll(l => string.Equals(l.File, r.Rec.Path, StringComparison.OrdinalIgnoreCase));
                 existing.Locs.AddRange(s.Locs);
                 existing.IsTest |= s.IsTest;
+                existing.Mods |= s.Mods;
+                existing.Cx = Math.Max(existing.Cx, s.Cx);
+                foreach (var a in s.Attrs) if (!existing.Attrs.Contains(a)) existing.Attrs.Add(a);
+                if (existing.Bases.Count == 0) existing.Bases = s.Bases;
             }
             else Symbols[s.Id] = s;
         }

@@ -14,9 +14,28 @@ precise answers in a few hundred tokens instead of grepping and reading whole fi
 | `roslyn_impact` | What a change reaches, and the tests to run (a `dotnet test --filter`, or the Unity Test Runner filter) |
 | `roslyn_diagnostics` | Compiler and analyzer errors of a file, a project, or your uncommitted files |
 | `roslyn_rename` | A compiler-checked rename: preview first, apply writes every file |
+| `roslyn_outline` | The map of a file or a type: members with line, modifiers, attributes, size, branches, use count |
+| `roslyn_hierarchy` | Bases up (including outside ones like `MonoBehaviour`) and every derived type / implementation / override down |
+| `roslyn_unused` | Dead code by compiler references; fields written but never read. Unity aware: messages, serialized fields and Inspector-callable methods are listed apart |
+| `roslyn_hotspots` | Most branches, longest members, most depended on, biggest types, and files that are both complex and often changed (git) |
+| `roslyn_hotpaths` | What runs every frame (Unity `Update`, `LateUpdate`, `FixedUpdate`, `OnGUI`, or your own tick) and what costs in it: allocations, LINQ, string building, closures, `GetComponent` / `Find` / `Camera.main`, logging; each with its call chain. One-time lazy creation (`if (x == null)`, `??=`) is left out |
+| `roslyn_rules` | Your architecture rules ("the simulation must not use `UnityEngine`", "no `float` in deterministic code"), kept in `vice-roslyn/rules.json` in the code base |
+| `roslyn_diff` | What changed since a commit or branch, member by member (not formatting or comments), what it reaches and which tests to run |
 
-The nine tools cost about 1,800 tokens of tool definitions. Switch single tools off in Agent Tools
-if you need fewer.
+The sixteen tools cost about 2,950 tokens of tool definitions. Switch single tools off in Agent
+Tools if you need fewer.
+
+## The tab
+
+- **Map**: projects, then the folders of a project, then the types of a folder, as a graph; lines are
+  uses (thicker = more), dashed lines inheritance. Hover to light up a node's links. Click a type
+  for its details; double-click (or **Around it**) for its neighborhood: what uses it on the left,
+  what it uses on the right, bases above, implementations below. Walk the code by double-clicking.
+- **Details** (right): signature, summary, where it is, and tabs for its members (size and branches
+  as bars), source (with line numbers), references, calls, hierarchy and impact.
+- **Health**: hotspots, per-frame cost, unused code, rules (edit them here) and changes since a
+  commit. Every row opens the symbol; a per-frame finding opens the source at its line.
+- **Fences**: draw a topic from its entry points and see it as border in → inside → border out.
 
 ## How it works
 

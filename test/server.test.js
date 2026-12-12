@@ -128,6 +128,93 @@ test('diagnostics: compiler errors of one file', async () => {
   assert.equal(gone.total, 0);
 });
 
+test('outline: a file as types and members with size, branches and uses', async () => {
+  const r = await q('outline', { file: 'src/Shop/Economy.cs' });
+  const eco = r.types.find((t) => t.display === 'Economy');
+  assert.ok(eco.bases.length === 0 || !eco.bases.includes('System.Object'));
+  const spend = eco.members.find((m) => m.name === 'TrySpend(long)');
+  assert.equal(spend.cx, 2);
+  assert.ok(spend.uses >= 1);
+  assert.match(spend.mods, /public/);
+  const byType = await q('outline', { symbol: 'Ticker' });
+  assert.deepEqual(byType.bases, ['UnityEngine.MonoBehaviour', 'UnityEngine.Behaviour', 'UnityEngine.Component', 'UnityEngine.Object']);
+});
+
+test('hierarchy: up through the bases, down to implementations', async () => {
+  const down = await q('hierarchy', { symbol: 'IWallet' });
+  assert.ok(down.down.some((d) => d.display === 'Economy' && d.how === 'implement'));
+  const up = await q('hierarchy', { symbol: 'Ticker' });
+  assert.deepEqual(up.up.map((u) => u.display), ['MonoBehaviour', 'Behaviour', 'Component', 'Object']);
+});
+
+test('unused: dead code, write-only fields, Unity and interface members spared', async () => {
+  const r = await q('unused', { limit: 200 });
+  const names = r.unused.map((u) => u.display);
+  assert.ok(names.includes('Ticker.Forgotten()'), 'a private method nobody calls');
+  assert.ok(names.includes('Drift'), 'a whole type nobody uses');
+  assert.ok(!names.some((n) => /Update|Dispose|TrySpend\(long\)$|^Economy$|^Ticker$/.test(n)), names.join(', '));
+  assert.ok(r.writeOnly.some((w) => w.display === 'Pool._written'));
+  assert.ok(r.maybe.some((m) => m.display === 'Ticker.OnButton()' && /Inspector/.test(m.why)));
+  assert.ok(![...r.unused, ...r.maybe, ...r.writeOnly].some((u) => u.display === 'Ticker.Speed'), 'read in a lambda: used');
+});
+
+test('hotspots: complexity, size and dependents', async () => {
+  const r = await q('hotspots', { limit: 5, churn: { 'src/Shop/Economy.cs': 3 } });
+  assert.ok(r.complex.some((x) => x.display.startsWith('Economy.TrySpend')));
+  assert.equal(r.churnUsed, true);
+  assert.equal(r.hotFiles.find((f) => f.file === 'src/Shop/Economy.cs').commits, 3);
+});
+
+test('hotpaths: what runs every frame and what it costs', async () => {
+  const r = await q('hotpaths', {});
+  assert.deepEqual(r.roots, ['Ticker.Update()']);
+  const step = r.methods.find((m) => m.display === 'Ticker.Step()');
+  assert.equal(step.chain, 'Ticker.Update() → Ticker.Step()');
+  const what = step.issues.map((i) => i.what).join(' | ');
+  assert.match(what, /LINQ Where/);
+  assert.match(what, /closure capturing this/);
+  assert.match(what, /string concatenation/);
+  assert.match(what, /Component\.GetComponent/);
+  assert.match(what, /logging every frame/);
+  assert.doesNotMatch(what, /new List/, 'a lazy init under == null runs once');
+  const custom = await q('hotpaths', { from: ['Cart.Buy'] });
+  assert.deepEqual(custom.roots, ['Cart.Buy(long)']);
+});
+
+test('rules: forbidden types in a part of the code', async () => {
+  const r = await q('rules', { rules: [{ name: 'no float in the game', in: ['Shop.Game'], forbid: ['float'] }, { name: 'shop stays out of the engine', in: ['src/Shop/Cart.cs'], forbid: ['UnityEngine'] }] });
+  const [floats, engine] = r.rules;
+  assert.equal(floats.total, 1, 'one hit per line: return type, parameter and literal are on one line');
+  assert.ok(floats.items.every((i) => i.file === 'src/Shop/Game.cs' && i.used === 'System.Single'));
+  assert.ok(floats.items.some((i) => i.in === 'Drift.Half(float)'));
+  assert.equal(engine.total, 0);
+});
+
+test('diff: member by member, with what it reaches', async () => {
+  const old = read('src/Shop/Cart.cs');
+  const now = old.replace('Items++;', 'Items += 1;').replace('public static long Report(Economy e)', 'public static long Report(Economy e, int bonus)').replace('public int Items;', 'public int Items;\n\n    public void Clear() => Items = 0;');
+  const r = await q('diff', { base: 'HEAD', files: [{ path: 'src/Shop/Cart.cs', status: 'M', old, new: now }] });
+  const f = r.files[0];
+  assert.deepEqual(f.body.map((x) => x.display), ['Shop.Cart.Buy(long)']);
+  assert.deepEqual(f.added.map((x) => x.display), ['Shop.Cart.Clear()']);
+  assert.equal(f.signature[0].display, 'Shop.Store.Report(Economy,int)');
+  assert.ok(r.impact && r.impact.tests >= 1);
+  const same = await q('diff', { base: 'HEAD', files: [{ path: 'src/Shop/Cart.cs', status: 'M', old, new: old.replace('Items++;', 'Items++;   // comment') }] });
+  assert.equal(same.filesTotal, 0, 'comments and spaces are not changes');
+});
+
+test('map and neighborhood', async () => {
+  const p = await q('map', { level: 'projects' });
+  const shop = p.nodes.find((n) => n.key === 'Shop');
+  assert.ok(shop && shop.usedBy > 0);
+  assert.ok(p.edges.some((e) => e.from === 'Shop.Tests' && e.to === 'Shop'));
+  const t = await q('map', { level: 'types', project: 'Shop', folder: 'src/Shop' });
+  assert.ok(t.edges.some((e) => e.from === 'T:Shop.Cart' && e.to === 'T:Shop.IWallet'));
+  const n = await q('neighborhood', { symbol: 'Cart.Buy' });
+  assert.ok(n.nodes.some((x) => x.role === 'out' && x.display.startsWith('IWallet.TrySpend')));
+  assert.ok(n.nodes.some((x) => x.role === 'in' && x.isTest));
+});
+
 test('edits on disk are picked up by the watcher', { timeout: 60_000 }, async () => {
   const before = (await q('refs', { symbol: 'Economy.Affords' })).total;
   write('src/Shop/Cart.cs', read('src/Shop/Cart.cs').replace('public static long Report', 'public static bool Rich(Economy e) => e.Affords(1000);\n\n    public static long Report'));

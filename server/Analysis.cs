@@ -106,10 +106,14 @@ sealed partial class Host
             .OrderBy(x => x.test).ThenByDescending(x => x.n).ToList();
 
         // border out: what the inside depends on but the fence did not take in
-        var outUses = insideSyms.SelectMany(s => Index.OutOf(s.Id))
+        var outEdges = insideSyms.SelectMany(s => Index.OutOf(s.Id))
             .Where(e => (FollowKinds.Contains(e.Kind) || e.Kind == EdgeKind.Type) && !inside.ContainsKey(e.To) && Index.Symbols.ContainsKey(e.To))
             .Where(e => !(Index.Symbols[e.To].IsType && e.Kind == EdgeKind.Create))
-            .Select(e => e.To).ToList();
+            .ToList();
+        var outUses = outEdges.Select(e => e.To).ToList();
+        // which inside files use each outside type (the fence graph draws these lines)
+        var usersOf = outEdges.GroupBy(e => OwnerType(e.To))
+            .ToDictionary(g => g.Key, g => g.GroupBy(e => Rel(e.File)).OrderByDescending(x => x.Count()).Take(4).Select(x => x.Key).ToList());
         // implementations the fence did not enter (a call through an inside interface may land there)
         var outSet = new HashSet<string>(outUses);
         outUses.AddRange(why.Keys.Where(id => !outSet.Contains(id)));
@@ -121,6 +125,7 @@ sealed partial class Host
                 n = g.Count(),
                 reason = string.Join(",", g.Select(t => why.TryGetValue(t, out var w) ? w : Index.Symbols[t].IsType ? "type" : "other").Distinct().OrderBy(x => x)),
                 members = g.Where(t => t != g.Key).Distinct().Take(6).Select(ShortMember).ToList(),
+                users = usersOf.TryGetValue(g.Key, out var u) ? u : new List<string>(),
             })
             .OrderByDescending(x => x.n).ToList();
 

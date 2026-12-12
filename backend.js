@@ -7,8 +7,9 @@ const { app, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { ensureBuilt, CodeServer } = require('./lib/server');
-const { findRoot, key, gitChanges } = require('./lib/roots');
+const { findRoot, key, gitChanges, gitChurn, gitDiffFiles } = require('./lib/roots');
 const fmt = require('./lib/format');
+const fmt2 = require('./lib/format2');
 
 const send = (ch, payload) => {
   try {
@@ -302,6 +303,59 @@ const TOOLS = [
     },
     timeoutMs: 10 * 60_000,
   },
+  {
+    name: 'outline',
+    description: 'C# code: the map of a file (or of a type across its partial files): types, members with line, modifiers, attributes, size, complexity and use count. Read this before opening a big file.',
+    inputSchema: { type: 'object', properties: { file: { type: 'string' }, symbol: { type: 'string', description: 'A type, instead of file.' }, root: ROOT } },
+  },
+  {
+    name: 'hierarchy',
+    description: 'C# code: what a type or member derives from / overrides / implements (up, including outside bases like MonoBehaviour) and everything that derives from, overrides or implements it (down, as a tree).',
+    inputSchema: { type: 'object', properties: { symbol: SYMBOL, limit: { type: 'number' }, root: ROOT }, required: ['symbol'] },
+  },
+  {
+    name: 'unused',
+    description: 'C# code: dead code by compiler references: unused types and members, fields written but never read. Unity aware: messages (Update, OnTrigger…), serialized fields and Inspector-callable methods are listed apart as "probably used".',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, path: { type: 'string', description: 'Only under this folder.' }, tests: { type: 'boolean', description: 'Include test code.' }, limit: { type: 'number' }, root: ROOT } },
+  },
+  {
+    name: 'hotspots',
+    description: 'C# code: where the risk is: most complex and longest members, members used from the most types, biggest types, and the files that are both complex and often changed (git, last 90 days).',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, path: { type: 'string' }, limit: { type: 'number', description: 'Rows per list (default 8).' }, root: ROOT } },
+  },
+  {
+    name: 'hotpaths',
+    description: 'C# code: per-frame cost. Follows calls from Unity Update / LateUpdate / FixedUpdate / OnGUI (or the members in from) and lists what costs in the code that runs: allocations, LINQ, string building, closures, GetComponent / Find / Camera.main, logging; each with the call chain.',
+    inputSchema: {
+      type: 'object',
+      properties: { from: { type: 'array', items: { type: 'string' }, description: 'Roots instead of the Unity frame methods (e.g. your tick).' }, depth: { type: 'number', description: 'Call depth (default 6).' }, limit: { type: 'number' }, root: ROOT },
+    },
+  },
+  {
+    name: 'rules',
+    description: 'C# code: check the project\'s rules ("Sim must not use UnityEngine", "no float in the simulation"), kept in vice-roslyn/rules.json in the code base. add saves and checks a rule; remove deletes one; no arguments checks all.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        add: {
+          type: 'object',
+          description: 'in: projects, namespaces or folders/ it covers; forbid: namespaces, types, members (UnityEngine, float, System.Random); except: allowed names or folders.',
+          properties: { name: { type: 'string' }, in: { type: 'array', items: { type: 'string' } }, forbid: { type: 'array', items: { type: 'string' } }, except: { type: 'array', items: { type: 'string' } }, why: { type: 'string' } },
+          required: ['name', 'forbid'],
+        },
+        remove: { type: 'string', description: 'Name of a rule to delete.' },
+        only: { type: 'string', description: 'Check only this rule.' },
+        limit: { type: 'number', description: 'Uses listed per rule (default 30).' },
+        root: ROOT,
+      },
+    },
+    timeoutMs: 10 * 60_000,
+  },
+  {
+    name: 'diff',
+    description: 'C# code: what changed since a commit, member by member (added, removed, signature changed, body changed; not formatting or comments), what those changes reach and which tests to run. For reviewing a branch or your own work.',
+    inputSchema: { type: 'object', properties: { base: { type: 'string', description: 'Commit, branch or tag (default HEAD: the uncommitted changes).' }, limit: { type: 'number' }, root: ROOT } },
+  },
 ].map((t) => ({ timeoutMs: 5 * 60_000, ...t }));
 
 function explain(err) {
@@ -353,6 +407,55 @@ async function checkFence(root, name) {
   const h = getFence(root, name).history;
   if (h.length > 1) result.trend = h.slice(-6).map((x) => `${x.insideFiles} files`).join(' → ');
   return result;
+}
+
+// ---- rules (kept in the code base, so they travel with it)
+
+const rulesFile = (root) => path.join(root, 'vice-roslyn', 'rules.json');
+function readRules(root) {
+  try {
+    const j = JSON.parse(fs.readFileSync(rulesFile(root), 'utf8'));
+    return Array.isArray(j.rules) ? j.rules : [];
+  } catch {
+    return [];
+  }
+}
+function writeRules(root, list) {
+  fs.mkdirSync(path.dirname(rulesFile(root)), { recursive: true });
+  const text = JSON.stringify({ version: 1, rules: list }, null, 2) + '\n';
+  fs.writeFileSync(rulesFile(root), text);
+  send('rules', { root });
+}
+function cleanRule(r) {
+  if (!r || !String(r.name || '').trim()) throw new Error('A rule needs a name.');
+  const out = { name: String(r.name).trim(), in: arr(r.in), forbid: arr(r.forbid), except: arr(r.except) };
+  if (!out.forbid.length) throw new Error('A rule needs forbid: what must not be used (namespaces, types, members, float...).');
+  if (r.why) out.why = String(r.why);
+  return out;
+}
+function addRule(root, rule) {
+  const r = cleanRule(rule);
+  const list = readRules(root).filter((x) => x.name !== r.name);
+  list.push(r);
+  writeRules(root, list);
+  return r;
+}
+function removeRule(root, name) {
+  const list = readRules(root);
+  const next = list.filter((x) => x.name !== name);
+  if (next.length === list.length) throw new Error(`No rule named "${name}". Rules: ${list.map((x) => x.name).join(', ') || 'none'}.`);
+  writeRules(root, next);
+}
+
+async function hotspotsOf(root, args) {
+  const churn = (await gitChurn(root, 90)) || undefined;
+  return query(root, 'hotspots', { project: args.project, path: args.path, churn, limit: args.limit || 8 });
+}
+
+async function diffOf(root, base, limit) {
+  const files = await gitDiffFiles(root, base || 'HEAD');
+  if (files === null) throw new Error(`${root} is not a git work tree.`);
+  return query(root, 'diff', { base: base || 'HEAD', files, limit: limit || 40 });
 }
 
 const tools = {
@@ -429,6 +532,44 @@ const tools = {
   async rename(args, meta) {
     const root = await rootOf(args, meta);
     return fmt.rename(await query(root, 'rename', { symbol: args.symbol, newName: args.newName, apply: !!args.apply, force: !!args.force }, { wait: 300_000 }));
+  },
+  async outline(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.outline(await query(root, 'outline', { file: args.file, symbol: args.symbol }));
+  },
+  async hierarchy(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.hierarchy(await query(root, 'hierarchy', { symbol: args.symbol, limit: args.limit || 60 }));
+  },
+  async unused(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.unused(await query(root, 'unused', { project: args.project, path: args.path, tests: !!args.tests, limit: args.limit || 40 }));
+  },
+  async hotspots(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.hotspots(await hotspotsOf(root, args));
+  },
+  async hotpaths(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.hotpaths(await query(root, 'hotpaths', { from: arr(args.from), depth: args.depth || 6, limit: args.limit || 20 }, { wait: 300_000 }));
+  },
+  async rules(args, meta) {
+    const root = await rootOf(args, meta);
+    if (args.remove) {
+      removeRule(root, String(args.remove));
+      return `Removed the rule "${args.remove}". ${readRules(root).length} left.`;
+    }
+    let only = args.only ? String(args.only) : null;
+    if (args.add) only = addRule(root, args.add).name;
+    let list = readRules(root);
+    if (only) list = list.filter((r) => r.name === only);
+    if (!list.length) return only ? `No rule named "${only}".` : `No rules yet (${path.relative(root, rulesFile(root))}). Add one with add: { name, in, forbid }.`;
+    const r = await query(root, 'rules', { rules: list, limit: args.limit || 30 }, { wait: 300_000 });
+    return fmt2.rules(r, path.relative(root, rulesFile(root)).split(path.sep).join('/'));
+  },
+  async diff(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.diff(await diffOf(root, args.base, args.limit));
   },
 };
 
@@ -530,6 +671,22 @@ const api = {
     return true;
   },
   fenceCheck: (root, name) => checkFence(root, name),
+  rules: (root) => ({ file: rulesFile(root), rules: readRules(root) }),
+  ruleSave(root, rule, oldName) {
+    const r = cleanRule(rule);
+    const list = readRules(root).filter((x) => x.name !== r.name && x.name !== oldName);
+    list.push(r);
+    writeRules(root, list);
+    return r;
+  },
+  ruleDelete: (root, name) => (removeRule(root, name), true),
+  async rulesCheck(root, name) {
+    const list = readRules(root).filter((r) => !name || r.name === name);
+    if (!list.length) return { rules: [] };
+    return query(root, 'rules', { rules: list, limit: 200 }, { wait: 1_000 });
+  },
+  hotspots: (root) => hotspotsOf(root, { limit: 12 }),
+  diff: (root, base) => diffOf(root, base, 200),
   tools: () => TOOLS.map((t) => ({ name: t.name, description: t.description })),
   agentTools: () => avail('agent-tools'),
 };

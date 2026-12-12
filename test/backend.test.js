@@ -41,8 +41,8 @@ test('tool specs pass the Agent Tools rules and stay cheap', () => {
     assert.ok(JSON.stringify(t.inputSchema).length < 20000);
     tokens += Math.ceil(JSON.stringify({ name: `roslyn_${t.name}`, description: t.description, inputSchema: t.inputSchema }).length / 4) + 8;
   }
-  assert.ok(TOOLS.length <= 9);
-  assert.ok(tokens < 2600, `all tools cost about ${tokens} tokens`);
+  assert.ok(TOOLS.length <= 16);
+  assert.ok(tokens < 3000, `all tools cost about ${tokens} tokens`);
 });
 
 test('findRoot: the solution folder above or the git root', () => {
@@ -97,4 +97,34 @@ test('ambiguous answers list the ids to pick from', () => {
   const text = fmt.ambiguous(err);
   assert.match(text, /Pass one id/);
   assert.match(text, /id M:Economy.TrySpend\(System.Int32,System.Int64\)/);
+});
+
+test('git: changed .cs files with both versions, and commits per file', async () => {
+  const { gitDiffFiles, gitChurn } = require('../lib/roots');
+  const { execFileSync } = require('child_process');
+  const repo = path.join(root, 'gitrepo');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { windowsHide: true, stdio: 'pipe' });
+  git('init', '-q');
+  fs.writeFileSync(path.join(repo, 'src', 'A.cs'), 'class A { void F() {} }\n');
+  fs.writeFileSync(path.join(repo, 'src', 'Gone.cs'), 'class Gone {}\n');
+  fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'one');
+  fs.writeFileSync(path.join(repo, 'src', 'A.cs'), 'class A { void F() { int x = 1; } }\n');
+  fs.rmSync(path.join(repo, 'src', 'Gone.cs'));
+  fs.writeFileSync(path.join(repo, 'src', 'New.cs'), 'class New {}\n');
+  fs.writeFileSync(path.join(repo, 'notes.txt'), 'y\n');
+  const files = await gitDiffFiles(repo, 'HEAD');
+  const by = Object.fromEntries(files.map((f) => [f.path, f]));
+  assert.deepEqual(Object.keys(by).sort(), ['src/A.cs', 'src/Gone.cs', 'src/New.cs']);
+  assert.equal(by['src/A.cs'].status, 'M');
+  assert.match(by['src/A.cs'].old, /void F\(\) \{\}/);
+  assert.match(by['src/A.cs'].new, /int x = 1/);
+  assert.equal(by['src/Gone.cs'].status, 'D');
+  assert.equal(by['src/Gone.cs'].new, null);
+  assert.equal(by['src/New.cs'].status, 'A');
+  await assert.rejects(gitDiffFiles(repo, 'no-such-branch'), /does not know/);
+  const churn = await gitChurn(repo, 90);
+  assert.deepEqual(churn, { 'src/A.cs': 1, 'src/Gone.cs': 1 });
 });

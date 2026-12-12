@@ -6,7 +6,7 @@
     <title>Roslyn C#</title>
     <link rel="stylesheet" href="app.css" />
   </head>
-  <body>
+  <body data-view="map">
     <header class="bar">
       <div class="root">
         <select id="root" title="Code base"></select>
@@ -32,27 +32,69 @@
 
     <div id="notice" class="notice" hidden></div>
 
+    <nav class="toolbar">
+      <div class="seg" id="views">
+        <button data-view="map" title="Projects, folders and types, and what uses what">Map</button>
+        <button data-view="health" title="Complexity, per-frame cost, dead code, rules, changes">Health</button>
+        <button data-view="fences" title="Topics drawn from their entry points">Fences</button>
+      </div>
+      <div class="crumbs" id="crumbs"></div>
+      <span id="changed" class="chip warn" hidden title="Files changed since this was drawn">code changed · <a href="#" id="refresh">refresh</a></span>
+      <div class="searchbox">
+        <input id="search" type="search" placeholder="Find a type or member…" autocomplete="off" spellcheck="false" />
+        <div id="results" class="results" hidden></div>
+      </div>
+    </nav>
+
     <main class="main">
-      <aside class="side">
-        <input id="search" type="search" placeholder="Find a type or member (name, Type.Member, CamelCase initials)…" autocomplete="off" spellcheck="false" />
-        <div id="results" class="results"></div>
-        <div class="fences">
-          <div class="fences-head">
-            <h3>Fences</h3>
-            <button id="newFence" class="ghost small" title="Draw a fence from the selected symbol" disabled>+ from selection</button>
+      <section class="center">
+        <div id="mapPane" class="pane map-pane">
+          <svg id="graph" class="graph"></svg>
+          <div class="g-tools">
+            <button class="ghost small" id="back" title="Back" disabled>←</button>
+            <button class="ghost small" id="fit" title="Fit everything in view">Fit</button>
           </div>
-          <div id="fenceList"></div>
+          <div id="legend" class="g-legend"></div>
+          <div id="mapMsg" class="map-msg" hidden></div>
         </div>
-      </aside>
-      <section id="detail" class="detail">
-        <div class="empty" id="welcome">
-          <h2>C# code, as the compiler sees it</h2>
-          <p>Agents ask through the <b>roslyn_*</b> tools (find, info, body, refs, calls, fence, impact, diagnostics, rename). Here you can ask the same questions.</p>
-          <p class="muted">The Roslyn service starts on first use and stops after a while without use. The first load of a code base reads its projects with MSBuild; later loads reuse a saved index and re-read only changed files.</p>
-          <div id="notes" class="notes"></div>
+        <div id="healthPane" class="pane health-pane">
+          <div class="subtabs" id="healthTabs">
+            <button data-h="hotspots">Hotspots</button>
+            <button data-h="hotpaths">Per frame</button>
+            <button data-h="unused">Unused</button>
+            <button data-h="rules">Rules</button>
+            <button data-h="diff">Changes</button>
+          </div>
+          <div id="healthBody" class="health-body"></div>
+        </div>
+        <div id="fencePane" class="pane fence-pane">
+          <aside class="fence-side">
+            <div class="fences-head">
+              <h3>Fences</h3>
+              <button id="newFence" class="ghost small" title="Draw a fence from the selected symbol" disabled>+ from selection</button>
+            </div>
+            <div id="fenceList"></div>
+          </aside>
+          <div id="fenceBody" class="fence-body">
+            <div class="empty">
+              <h2>Fences</h2>
+              <p>A fence is the boundary of a topic: start from its entry points (select a symbol, then <b>+ from selection</b>) and the calls and field use are followed outward until widely shared code.</p>
+              <p class="muted">Agents draw and check them too (roslyn_fence). Saved fences keep their size over time, so you can see a topic grow.</p>
+            </div>
+          </div>
         </div>
       </section>
+      <aside id="detail" class="detail">
+        <div class="empty" id="welcome">
+          <h2>C# code, as the compiler sees it</h2>
+          <p><b>Map</b>: click a project to see its folders, a folder to see its types. Lines are uses (calls, reads, writes, new, inheritance); thicker = more. Click a type for its details here, double-click it to see what is around it.</p>
+          <p><b>Health</b>: the most complex code, what runs every frame and what it costs, dead code, your project rules, and what changed since a commit.</p>
+          <p class="muted">Agents ask the same questions through the roslyn_* tools. The Roslyn service starts on first use and stops after a while without use.</p>
+          <div id="notes" class="notes"></div>
+        </div>
+      </aside>
     </main>
+    <script src="graph.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -124,6 +124,15 @@ static class Rpc
             case "hashes": return await h.Locked(() => Task.FromResult(h.Hashes(List(p, "ids"))));
             case "resolve": return await h.Locked(() => Task.FromResult(h.ResolveMany(List(p, "symbols"))));
             case "update": return await h.UpdateFilesAsync(List(p, "files").Select(Paths.Norm));
+            case "outline": return await h.Locked(() => Task.FromResult(h.Outline(Str(p, "file"), Str(p, "symbol"))));
+            case "hierarchy": return await h.Locked(() => Task.FromResult(h.Hierarchy(Str(p, "symbol") ?? "", Int(p, "limit", 60))));
+            case "unused": return await h.Locked(() => Task.FromResult(h.Unused(Str(p, "project"), Str(p, "path"), Bool(p, "tests", false), Int(p, "limit", 40))));
+            case "hotspots": return await h.Locked(() => Task.FromResult(h.Hotspots(Str(p, "project"), Str(p, "path"), p["churn"]?.Deserialize<Dictionary<string, int>>(Json), Int(p, "limit", 10))));
+            case "hotpaths": return await h.Locked(() => h.Hotpaths(List(p, "from"), Int(p, "depth", 6), Int(p, "limit", 30)));
+            case "rules": return await h.Locked(() => h.CheckRules(p["rules"]?.Deserialize<List<Host.Rule>>(Json) ?? new(), Int(p, "limit", 30)));
+            case "diff": return await h.Locked(() => Task.FromResult(h.Diff(Str(p, "base") ?? "", p["files"]?.Deserialize<List<Host.DiffFile>>(Json) ?? new(), Int(p, "limit", 40))));
+            case "map": return await h.Locked(() => Task.FromResult(h.Map(Str(p, "level") ?? "projects", Str(p, "project"), Str(p, "folder"), Int(p, "limit", 250))));
+            case "neighborhood": return await h.Locked(() => Task.FromResult(h.Neighborhood(Str(p, "symbol") ?? "", Int(p, "limit", 30))));
             default: throw new UserException($"Unknown method {method}.");
         }
     }
