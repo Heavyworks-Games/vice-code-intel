@@ -1,7 +1,7 @@
 [hidden] {
   display: none !important;
 }
-/* Code Intel for Vice: every color comes from the Vice theme */
+/* Roslyn C# for Vice: every color comes from the Vice theme */
 :root {
   --bg: var(--vice-bg, #111317);
   --panel: var(--vice-panel, #16191f);

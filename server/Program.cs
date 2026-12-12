@@ -12,7 +12,7 @@ static class Program
         string? Arg(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
         try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* not allowed: fine */ }
         var root = Arg("--root");
-        var cache = Arg("--cache") ?? Path.Combine(Path.GetTempPath(), "vice-code-intel");
+        var cache = Arg("--cache") ?? Path.Combine(Path.GetTempPath(), "vice-roslyn");
         if (root == null)
         {
             Console.Error.WriteLine("usage: CodeIntel.Server --root <folder> [--cache <folder>] [--probe <method> <json params>]");

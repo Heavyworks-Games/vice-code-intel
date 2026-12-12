@@ -6,7 +6,7 @@ for (const name of ['replaceChildren', 'append']) {
     return orig.apply(this, kids.filter((k) => k !== null && k !== undefined && k !== false));
   };
 }
-// Code Intel tab: pick a code base, look symbols up, draw and track fences. No polling: the backend
+// Roslyn C# tab: pick a code base, look symbols up, draw and track fences. No polling: the backend
 // pushes 'state' when something changes.
 
 const $ = (id) => document.getElementById(id);
@@ -325,7 +325,7 @@ async function renderFences() {
             sparkline(f.history),
           ),
         )
-      : [h('div', { class: 'fence muted' }, 'None yet. Select a symbol and draw one, or ask an agent (code-intel_fence with save).')]),
+      : [h('div', { class: 'fence muted' }, 'None yet. Select a symbol and draw one, or ask an agent (roslyn_fence with save).')]),
   );
 }
 
@@ -482,7 +482,7 @@ if (inVice) {
     await onState(st);
     renderFences();
     $('agentToolsNote').textContent = (await api('agentTools'))
-      ? 'Agents get the code-intel_* tools through Agent Tools (switch single tools off there to save tokens).'
-      : 'Install Agent Tools to give agents the code-intel_* tools.';
+      ? 'Agents get the roslyn_* tools through Agent Tools (switch single tools off there to save tokens).'
+      : 'Install Agent Tools to give agents the roslyn_* tools.';
   });
 }

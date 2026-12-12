@@ -7,10 +7,10 @@ const os = require('os');
 const path = require('path');
 const Module = require('module');
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-code-intel-backend-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-roslyn-backend-'));
 const storage = {};
 const vice = {
-  moduleId: 'code-intel',
+  moduleId: 'roslyn',
   dataDir: path.join(root, 'data'),
   ui: { send: () => {} },
   storage: { get: (k, f) => (k in storage ? JSON.parse(JSON.stringify(storage[k])) : f), set: (k, v) => (storage[k] = JSON.parse(JSON.stringify(v))) },
@@ -35,11 +35,11 @@ test('tool specs pass the Agent Tools rules and stay cheap', () => {
   const NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
   let tokens = 0;
   for (const t of TOOLS) {
-    assert.match(`code-intel_${t.name}`, NAME_RE);
+    assert.match(`roslyn_${t.name}`, NAME_RE);
     assert.equal(t.inputSchema.type, 'object');
     assert.ok(t.description.length > 40 && t.description.length <= 2000);
     assert.ok(JSON.stringify(t.inputSchema).length < 20000);
-    tokens += Math.ceil(JSON.stringify({ name: `code-intel_${t.name}`, description: t.description, inputSchema: t.inputSchema }).length / 4) + 8;
+    tokens += Math.ceil(JSON.stringify({ name: `roslyn_${t.name}`, description: t.description, inputSchema: t.inputSchema }).length / 4) + 8;
   }
   assert.ok(TOOLS.length <= 9);
   assert.ok(tokens < 2600, `all tools cost about ${tokens} tokens`);

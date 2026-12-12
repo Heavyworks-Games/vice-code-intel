@@ -1,9 +1,9 @@
 {
-  "name": "vice-code-intel",
-  "version": "0.1.1",
+  "name": "vice-roslyn",
+  "version": "0.2.0",
   "private": true,
   "license": "UNLICENSED",
-  "description": "Code Intel module for Vice: Roslyn-backed C# code intelligence as agent tools.",
+  "description": "Roslyn C# module for Vice: C# answers for AI agents from the compiler (Roslyn).",
   "author": "HeavyWorks Games",
   "main": "backend.js",
   "scripts": {

@@ -1,5 +1,5 @@
 'use strict';
-// Code Intel for Vice: C# code questions answered by the compiler (Roslyn), for agents and in a tab.
+// Roslyn C# for Vice: C# code questions answered by the compiler (Roslyn), for agents and in a tab.
 // The Roslyn service starts on first use, one per code base, and stops after a while without use.
 
 const vice = require('vice');
@@ -192,7 +192,7 @@ const TOOLS = [
   {
     name: 'find',
     description:
-      'C# code: find types and members by name, exactly as the compiler sees them (no text search, no comments or strings). Returns kind, file:line and a stable id to pass to the other code-intel tools. Use instead of grep to locate a C# symbol.',
+      'C# code: find types and members by name, exactly as the compiler sees them (no text search, no comments or strings). Returns kind, file:line and a stable id to pass to the other roslyn tools. Use instead of grep to locate a C# symbol.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -294,7 +294,7 @@ const TOOLS = [
   },
   {
     name: 'rename',
-    description: 'C# code: rename a symbol everywhere through the compiler (the only code-intel tool that writes). First call previews the files and any compile errors it would cause; apply: true writes.',
+    description: 'C# code: rename a symbol everywhere through the compiler (the only roslyn tool that writes). First call previews the files and any compile errors it would cause; apply: true writes.',
     inputSchema: {
       type: 'object',
       properties: { symbol: SYMBOL, newName: { type: 'string' }, apply: { type: 'boolean' }, force: { type: 'boolean', description: 'Apply even if it adds compile errors.' }, root: ROOT },
@@ -306,7 +306,7 @@ const TOOLS = [
 
 function explain(err) {
   if (err.code === 'ambiguous') return new Error(fmt.ambiguous(err));
-  if (err.code === 'loading') return new Error(`${err.message} (Code Intel answers from the compiler only; it does not fall back to text search.)`);
+  if (err.code === 'loading') return new Error(`${err.message} (Roslyn C# answers from the compiler only; it does not fall back to text search.)`);
   return err;
 }
 
@@ -442,7 +442,7 @@ for (const t of TOOLS) {
   });
 }
 
-// ---- for other modules (Code Memory): symbols, hashes, roots
+// ---- for other modules (Agent Memory Graph): symbols, hashes, roots
 
 vice.exports.handle('rootFor', (_ctx, folder) => (folder ? findRoot(String(folder)) : null));
 vice.exports.handle('resolve', async (_ctx, root, symbols) => query(String(root), 'resolve', { symbols: arr(symbols) }));

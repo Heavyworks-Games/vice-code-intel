@@ -10,8 +10,8 @@ const { execFileSync } = require('child_process');
 const { ensureBuilt, CodeServer } = require('../lib/server');
 
 process.env.CODEINTEL_TRIM_SECONDS = '3'; // idle trim after 3 s instead of 90 (the suite also runs across trims)
-const BUILD_DIR = path.join(os.tmpdir(), 'vice-code-intel-test-build');
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-code-intel-fixture-'));
+const BUILD_DIR = path.join(os.tmpdir(), 'vice-roslyn-test-build');
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-roslyn-fixture-'));
 const root = path.join(work, 'Shop');
 fs.cpSync(path.join(__dirname, 'fixture'), root, { recursive: true });
 const cacheDir = path.join(work, 'cache');

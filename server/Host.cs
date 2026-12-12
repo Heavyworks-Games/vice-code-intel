@@ -91,10 +91,10 @@ sealed partial class Host
     public async Task EnsureReady(int waitMs)
     {
         if (State == "ready") return;
-        if (State == "error") throw new UserException($"Code Intel could not load {Root}: {Error}");
+        if (State == "error") throw new UserException($"Roslyn C# could not load {Root}: {Error}");
         if (waitMs > 0) await Task.WhenAny(ready.Task, Task.Delay(waitMs));
         if (State == "ready") return;
-        if (State == "error") throw new UserException($"Code Intel could not load {Root}: {Error}");
+        if (State == "error") throw new UserException($"Roslyn C# could not load {Root}: {Error}");
         throw new NotReadyException($"Still loading the code ({State}: {Progress}). Try again in a little while.");
     }
 
