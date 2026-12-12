@@ -6,7 +6,7 @@ namespace CodeIntel;
 /// <summary>Saves the symbol graph between runs (compact binary, strings stored once), so a restart only re-reads changed files.</summary>
 static class IndexStore
 {
-    const int Version = 6;
+    const int Version = 7;
 
     public static void Save(CodeIndex index, string path, string key)
     {
@@ -53,7 +53,7 @@ static class IndexStore
                 w.Write(f.Declared.Count);
                 foreach (var d in f.Declared) w.Write(S(d));
                 w.Write(f.Edges.Count);
-                foreach (var e in f.Edges) { w.Write(S(e.From)); w.Write(S(e.To)); w.Write((byte)e.Kind); w.Write(e.Line); }
+                foreach (var e in f.Edges) { w.Write(S(e.From)); w.Write(S(e.To)); w.Write((byte)e.Kind); w.Write(e.Line); w.Write((byte)e.Use); }
             }
         }
         File.Move(tmp, path, overwrite: true);
@@ -96,7 +96,7 @@ static class IndexStore
                 var nd = r.ReadInt32();
                 for (var j = 0; j < nd; j++) f.Declared.Add(S());
                 var ne = r.ReadInt32();
-                for (var j = 0; j < ne; j++) f.Edges.Add(new Edge { From = S(), To = S(), Kind = (EdgeKind)r.ReadByte(), File = f.Path, Line = r.ReadInt32() });
+                for (var j = 0; j < ne; j++) f.Edges.Add(new Edge { From = S(), To = S(), Kind = (EdgeKind)r.ReadByte(), File = f.Path, Line = r.ReadInt32(), Use = (UseCtx)r.ReadByte() });
                 index.Files[f.Path] = f;
                 foreach (var e in f.Edges)
                 {

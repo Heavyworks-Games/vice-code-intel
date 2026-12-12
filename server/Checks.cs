@@ -13,9 +13,7 @@ sealed partial class Host
 
     async Task<(SemanticModel model, SyntaxNode root, Document doc)?> ModelOf(string file)
     {
-        var ids = Solution.GetDocumentIdsWithFilePath(file);
-        if (ids.Length == 0) return null;
-        var doc = Solution.GetDocument(ids[0]);
+        var doc = DocOf(file);
         if (doc == null) return null;
         var comp = await doc.Project.GetCompilationAsync();
         var tree = await doc.GetSyntaxTreeAsync();
@@ -313,6 +311,72 @@ sealed partial class Host
         return false;
     }
 
+    // ---------------------------------------------------------------- deps (read-only)
+
+    /// <summary>A symbol in a part of the code given as project names, folders (with a /) or namespaces.</summary>
+    bool SymIn(Sym s, List<string> scope)
+    {
+        foreach (var raw in scope)
+        {
+            var x = raw.Trim().Replace('\\', '/');
+            if (x.Length == 0) continue;
+            if (s.Project.Equals(x, StringComparison.OrdinalIgnoreCase) || s.Project.StartsWith(x + "(", StringComparison.OrdinalIgnoreCase)) return true;
+            if (x.Contains('/')) { if (s.Locs.Any(l => Rel(l.File).StartsWith(x.TrimStart('/'), StringComparison.OrdinalIgnoreCase))) return true; }
+            else if (s.Namespace == x || s.Namespace.StartsWith(x + ".", StringComparison.Ordinal)) return true;
+            else if (s.IsType || s.ContainerId != null)
+            {
+                // a type (or Type.Member) by name
+                var full = (s.Namespace.Length > 0 ? s.Namespace + "." : "") + TypeName(s);
+                if (full == x || TypeName(s) == x || full.EndsWith("." + x, StringComparison.Ordinal)) return true;
+            }
+        }
+        return false;
+    }
+
+    string GroupOf(Sym s, string by) => by switch
+    {
+        "project" => s.Project,
+        "folder" => Path.GetDirectoryName(Rel(s.Main.File))?.Replace('\\', '/') is { Length: > 0 } d ? d + "/" : "/",
+        "type" => (s.Namespace.Length > 0 ? s.Namespace + "." : "") + TypeName(s),
+        _ => s.Namespace.Length > 0 ? s.Namespace : "(global)",
+    };
+
+    /// <summary>What a part of the code uses outside itself (or, incoming, who outside uses it), grouped, from the index.</summary>
+    public object Deps(List<string> from, List<string> to, string by, bool incoming, bool tests, int limit)
+    {
+        if (from.Count == 0) throw new UserException("Give from: projects, folders (with a /), namespaces or types.");
+        by = by.ToLowerInvariant() is "project" or "folder" or "type" ? by.ToLowerInvariant() : "namespace";
+        limit = Math.Clamp(limit, 3, 200);
+        var part = Index.Symbols.Values.Where(s => SymIn(s, from)).ToList();
+        if (part.Count == 0) throw new UserException($"Nothing in the loaded code matches {string.Join(", ", from)}.");
+        var inPart = new HashSet<string>(part.Select(s => s.Id));
+        var kinds = new[] { EdgeKind.Call, EdgeKind.Read, EdgeKind.Write, EdgeKind.Create, EdgeKind.Ref, EdgeKind.Type, EdgeKind.Inherit, EdgeKind.Implement, EdgeKind.Override };
+        var edges = (incoming ? part.SelectMany(s => Index.InOf(s.Id)).Where(e => !inPart.Contains(e.From))
+                              : part.SelectMany(s => Index.OutOf(s.Id)).Where(e => !inPart.Contains(e.To)))
+            .Where(e => kinds.Contains(e.Kind))
+            .Select(e => (e, other: Index.Symbols.TryGetValue(incoming ? e.From : e.To, out var o) ? o : null))
+            .Where(x => x.other != null && (tests || !Index.TestProjects.Contains(x.other.Project)) && (to.Count == 0 || SymIn(x.other, to)))
+            .ToList();
+        var groups = edges.GroupBy(x => GroupOf(x.other!, by)).OrderByDescending(g => g.Count()).ToList();
+        return new
+        {
+            from, to, by, incoming,
+            partSymbols = part.Count,
+            partFiles = part.SelectMany(s => s.Locs.Select(l => l.File)).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            total = edges.Count,
+            groupsTotal = groups.Count,
+            groups = groups.Take(limit).Select(g => new
+            {
+                name = g.Key,
+                n = g.Count(),
+                kinds = g.GroupBy(x => Kind(x.e.Kind)).OrderByDescending(k => k.Count()).ToDictionary(k => k.Key, k => k.Count()),
+                symbols = g.Select(x => x.other!.Id).Distinct().Count(),
+                top = g.GroupBy(x => incoming ? x.e.To : x.e.To).OrderByDescending(x => x.Count()).Take(4).Select(x => new { symbol = Disp(x.Key), n = x.Count() }).ToList(),
+                users = g.GroupBy(x => x.e.From).OrderByDescending(x => x.Count()).Take(3).Select(x => new { symbol = Disp(x.Key), n = x.Count(), file = Rel(x.First().e.File), line = x.First().e.Line }).ToList(),
+            }).ToList(),
+        };
+    }
+
     // ---------------------------------------------------------------- diff
 
     public sealed class DiffFile
@@ -392,7 +456,7 @@ sealed partial class Host
     static string Params(ParameterListSyntax p) => "(" + string.Join(",", p.Parameters.Select(x => Regex.Replace(x.Type?.ToString() ?? "", "\\s+", ""))) + ")";
 
     /// <summary>What changed between two versions of some files, member by member, and what those changes reach.</summary>
-    public object Diff(string baseRef, List<DiffFile> files, int limit)
+    public async Task<object> Diff(string baseRef, List<DiffFile> files, int limit)
     {
         limit = Math.Clamp(limit, 5, 300);
         var outFiles = new List<object>();
@@ -447,7 +511,7 @@ sealed partial class Host
         object? impact = null;
         if (ids.Count > 0)
         {
-            try { impact = Impact(ids.Distinct().Take(60).ToList(), 4, 30); } catch (UserException) { }
+            try { impact = await Impact(ids.Distinct().Take(60).ToList(), 4, 30); } catch (UserException) { }
         }
         return new
         {

@@ -1,0 +1,6 @@
+<Project>
+  <!-- For the SDK projects of the repository (like Quorum's). Unity's legacy csproj files must not take it. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

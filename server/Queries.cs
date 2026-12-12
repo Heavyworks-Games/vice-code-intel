@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace CodeIntel;
 
@@ -139,7 +140,9 @@ sealed partial class Host
 
     public async Task<object> Info(string symbol, int memberLimit)
     {
-        var s = Resolve(symbol);
+        Sym s;
+        try { s = Resolve(symbol); }
+        catch (UserException) when (MetadataInfo(symbol, memberLimit) is object outside) { return outside; }
         var rs = await RoslynSymbol(s);
         var incoming = Index.InOf(s.Id).ToList();
         var outgoing = Index.OutOf(s.Id).ToList();
@@ -187,6 +190,104 @@ sealed partial class Host
     }
 
     string Disp(string id) => Index.Symbols.TryGetValue(id, out var s) ? s.Display : id;
+
+    // ---------------------------------------------------------------- info for outside code (BCL, packages, Unity)
+
+    /// <summary>Compilations of only the references of a project (no source): cheap, shared by projects with the same references.</summary>
+    readonly Dictionary<string, Compilation> probes = new();
+
+    Compilation ProbeOf(Project p, out string key)
+    {
+        var refs = p.MetadataReferences.OfType<PortableExecutableReference>().Where(r => r.FilePath != null).ToList();
+        key = CodeIndex.Sha(string.Join("|", refs.Select(r => r.FilePath).OrderBy(f => f, StringComparer.OrdinalIgnoreCase)));
+        lock (probes)
+        {
+            if (!probes.TryGetValue(key, out var c)) probes[key] = c = CSharpCompilation.Create("probe", references: refs);
+            return c;
+        }
+    }
+
+    static IEnumerable<INamedTypeSymbol> TypesNamed(INamespaceSymbol root, string name, int max)
+    {
+        var found = 0;
+        var stack = new Stack<INamespaceSymbol>();
+        stack.Push(root);
+        while (stack.Count > 0 && found < max)
+        {
+            var ns = stack.Pop();
+            foreach (var t in ns.GetTypeMembers(name))
+                if (t.DeclaredAccessibility == Accessibility.Public && found++ < max) yield return t;
+            foreach (var child in ns.GetNamespaceMembers()) stack.Push(child);
+        }
+    }
+
+    static List<ISymbol> FindOutside(Compilation c, string text)
+    {
+        var list = new List<ISymbol>();
+        if (IdPattern.IsMatch(text)) { list.AddRange(DocumentationCommentId.GetSymbolsForDeclarationId(text, c)); return list; }
+        var parts = Regex.Replace(text.Split('(')[0].Trim(), "<.*?>", "").Split('.', StringSplitOptions.RemoveEmptyEntries);
+        for (var k = parts.Length; k >= 1 && list.Count == 0; k--)
+        {
+            var members = parts.Skip(k).ToArray();
+            if (members.Length > 1) continue;                       // Type or Type.Member
+            var typeName = string.Join(".", parts.Take(k));
+            var types = new List<INamedTypeSymbol>();
+            foreach (var n in Enumerable.Range(0, 5).Select(a => a == 0 ? typeName : typeName + "`" + a))
+                types.AddRange(c.GetTypesByMetadataName(n).Where(t => t.DeclaredAccessibility == Accessibility.Public));
+            if (types.Count == 0 && k == 1) types.AddRange(TypesNamed(c.GlobalNamespace, parts[0], 12));
+            foreach (var t in types)
+                if (members.Length == 0) list.Add(t);
+                else list.AddRange(t.GetMembers(members[0]).Where(m => m.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// A type or member from outside the code (BCL, NuGet, Unity): its signature and, per project, which assembly
+    /// (name, version, file) provides it. The same type from two assemblies is two different types to the compiler.
+    /// </summary>
+    object? MetadataInfo(string text, int memberLimit)
+    {
+        text = (text ?? "").Trim();
+        if (text.Length == 0) return null;
+        var hits = new Dictionary<string, (ISymbol sym, Dictionary<string, (string file, List<string> projects)> from)>();
+        var probeHits = new Dictionary<string, List<ISymbol>>();
+        foreach (var p in Solution.Projects.OrderBy(p => IsShadow(p)).ThenBy(p => p.Name))
+        {
+            var c = ProbeOf(p, out var key);
+            if (!probeHits.TryGetValue(key, out var found)) probeHits[key] = found = FindOutside(c, text).Take(12).ToList();
+            foreach (var s in found)
+            {
+                var id = CodeIndex.IdOf(s.OriginalDefinition) ?? s.ToDisplayString();
+                var asm = s.ContainingAssembly;
+                var ident = asm?.Identity.GetDisplayName() ?? "?";
+                var file = asm != null && c.GetMetadataReference(asm) is PortableExecutableReference pe ? pe.FilePath ?? "" : "";
+                if (!hits.TryGetValue(id, out var h)) hits[id] = h = (s, new());
+                if (!h.from.TryGetValue(ident, out var f)) h.from[ident] = f = (file, new List<string>());
+                f.projects.Add(p.Name + (IsShadow(p) ? " (copy)" : ""));
+            }
+        }
+        if (hits.Count == 0) return null;
+        return new
+        {
+            outside = true,
+            query = text,
+            items = hits.Values.Take(12).Select(h => new
+            {
+                id = CodeIndex.IdOf(h.sym.OriginalDefinition),
+                kind = CodeIndex.KindOf(h.sym),
+                display = h.sym.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                signature = h.sym.ToDisplayString(CodeIndex.SignatureFormat),
+                summary = Summary(h.sym),
+                from = h.from.Select(kv => new { assembly = kv.Key, file = kv.Value.file, projects = kv.Value.projects }).ToList(),
+                members = h.sym is INamedTypeSymbol t
+                    ? t.GetMembers().Where(m => m.DeclaredAccessibility == Accessibility.Public && !m.IsImplicitlyDeclared && m is not IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove })
+                        .Take(memberLimit).Select(m => m.ToDisplayString(CodeIndex.ShortFormat)).ToList()
+                    : null,
+            }).ToList(),
+            splitTypes = hits.Values.Count(h => h.from.Count > 1),
+        };
+    }
     static string Kind(EdgeKind k) => k.ToString().ToLowerInvariant();
 
     // ---------------------------------------------------------------- body
@@ -202,8 +303,7 @@ sealed partial class Host
             throw new UserException($"{s.Display} spans {total} lines. Read its members one by one (info lists them), or pass from=<line> to page through it.");
         foreach (var l in s.Locs.OrderBy(l => l.File, StringComparer.OrdinalIgnoreCase).ThenBy(l => l.Start))
         {
-            var id = Solution.GetDocumentIdsWithFilePath(l.File).FirstOrDefault();
-            var doc = id == null ? null : Solution.GetDocument(id);
+            var doc = DocOf(l.File);
             if (doc == null) continue;
             var text = await doc.GetTextAsync();
             var start = Math.Max(l.Start, from > 0 ? from : l.Start);
@@ -240,7 +340,19 @@ sealed partial class Host
         return list;
     }
 
-    public object Refs(string symbol, string? kind, string? file, string? project, bool related, int limit)
+    static bool UseMatches(UseCtx u, string use) => use.ToLowerInvariant() switch
+    {
+        "ignored" => u is UseCtx.Ignored or UseCtx.Discarded,
+        "discarded" => u == UseCtx.Discarded,
+        "condition" => u == UseCtx.Condition,
+        "assigned" => u == UseCtx.Assigned,
+        "returned" => u == UseCtx.Returned,
+        "argument" or "passed" => u == UseCtx.Argument,
+        "used" => u is not (UseCtx.Ignored or UseCtx.Discarded),
+        _ => throw new UserException($"Unknown use \"{use}\": ignored, discarded, condition, assigned, returned, argument or used."),
+    };
+
+    public object Refs(string symbol, string? kind, string? file, string? project, bool related, int limit, string? use = null)
     {
         var group = ResolveGroup(symbol);
         var s = group[0];
@@ -252,6 +364,7 @@ sealed partial class Host
             .Where(e => kind == null || Kind(e.Kind).Equals(kind, StringComparison.OrdinalIgnoreCase) || (kind == "access" && e.Kind is EdgeKind.Read or EdgeKind.Write))
             .Where(e => file == null || Rel(e.File).Contains(file.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
             .Where(e => project == null || (Index.Files.TryGetValue(e.File, out var f) && f.Project.Contains(project, StringComparison.OrdinalIgnoreCase)))
+            .Where(e => use == null || (e.Kind is EdgeKind.Call or EdgeKind.Read or EdgeKind.Create && UseMatches(e.Use, use)))
             .OrderBy(e => e.File, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.Line)
             .ToList();
         return new
@@ -263,10 +376,11 @@ sealed partial class Host
             truncated = all.Count > limit,
             byKind = all.GroupBy(e => Kind(e.Kind)).ToDictionary(g => g.Key, g => g.Count()),
             byProject = all.GroupBy(e => Index.Files.TryGetValue(e.File, out var f) ? f.Project : "?").ToDictionary(g => g.Key, g => g.Count()),
+            byUse = all.Where(e => e.Use != UseCtx.None).GroupBy(e => CodeIndex.UseLabel(e.Use)!).ToDictionary(g => g.Key, g => g.Count()),
             files = all.Select(e => e.File).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
             topFiles = all.GroupBy(e => e.File, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).Take(12).Select(g => new { file = Rel(g.Key), n = g.Count() }).ToList(),
             via = targets.Where(t => !own.Contains(t)).Select(Disp).ToList(),
-            items = all.Take(limit).Select(e => new { file = Rel(e.File), line = e.Line, kind = Kind(e.Kind), from = Disp(e.From), fromId = e.From, via = !own.Contains(e.To) ? Disp(e.To) : null, to = group.Count > 1 ? Disp(e.To) : null }).ToList(),
+            items = all.Take(limit).Select(e => new { file = Rel(e.File), line = e.Line, kind = Kind(e.Kind), use = CodeIndex.UseLabel(e.Use), from = Disp(e.From), fromId = e.From, via = !own.Contains(e.To) ? Disp(e.To) : null, to = group.Count > 1 ? Disp(e.To) : null }).ToList(),
         };
     }
 
@@ -309,6 +423,7 @@ sealed partial class Host
                     {
                         depth = d, id = g.Key, display = Disp(g.Key), parent = Disp(id), parentId = id, kind = Kind(first.Kind),
                         file = Rel(first.File), line = first.Line, sites = g.Count(),
+                        use = up ? string.Join(", ", g.Select(e => CodeIndex.UseLabel(e.Use)).Where(x => x != null).Distinct()) is { Length: > 0 } u ? u : null : null,
                         implementations = impls > 0 ? impls : (int?)null,
                     });
                 }

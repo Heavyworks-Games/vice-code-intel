@@ -213,7 +213,7 @@ const TOOLS = [
   {
     name: 'info',
     description:
-      'C# code: one symbol without its body: signature, doc summary, where it is declared (all partial files), bases / implementations, how often and how it is used. For a type: its members (merged across partial files) with line numbers and use counts.',
+      'C# code: one symbol without its body: signature, doc summary, where it is declared (all partial files), bases / implementations, how often and how it is used. For a type: its members (merged across partial files) with line numbers and use counts. Outside types (BCL, packages, Unity): signature and which assembly and version each project gets it from.',
     inputSchema: { type: 'object', properties: { symbol: SYMBOL, members: { type: 'number', description: 'Max members listed (default 60).' }, root: ROOT }, required: ['symbol'] },
   },
   {
@@ -228,12 +228,13 @@ const TOOLS = [
   {
     name: 'refs',
     description:
-      'C# code: every place that uses a symbol, from the compiler, grouped by file, each with how (call, read, write, create, type, ref) and from which member. Includes uses through the interface / base member it implements. Overloads count together when you give a name. Use instead of grep for "who uses / who writes X".',
+      'C# code: every place that uses a symbol, from the compiler, grouped by file, each with how (call, read, write, create, type, ref), from which member, and what is done with the value (result ignored, in a condition, assigned, returned, passed on). Includes uses through the interface / base member it implements. Overloads count together when you give a name. Use instead of grep for "who uses / who writes X".',
     inputSchema: {
       type: 'object',
       properties: {
         symbol: SYMBOL,
         kind: { type: 'string', description: 'Only this use: call, read, write, access (read+write), create, type, ref.' },
+        use: { type: 'string', enum: ['ignored', 'condition', 'assigned', 'returned', 'argument', 'used'], description: 'Only calls / reads whose value is: ignored (dropped, or _ =), tested in a condition, ...' },
         file: { type: 'string', description: 'Only in files whose path contains this.' },
         project: { type: 'string' },
         limit: { type: 'number', description: 'Default 40.' },
@@ -254,11 +255,13 @@ const TOOLS = [
   {
     name: 'fence',
     description:
-      'C# code: draw the boundary of a topic from its entry points. Follows calls and field use outward and reports INSIDE (the files to work in), SURFACE (inside symbols outside code uses most), BORDER IN (outside code touching it) and BORDER OUT (dependencies). Stops at widely shared code. save: name keeps it; check: name lists changed files outside a saved fence; list: true shows saved fences and their size over time.',
+      'C# code: draw the boundary of a topic from its entry points (or from a memory node\'s symbols). Follows calls and field use outward and reports INSIDE (the files to work in), SURFACE (inside symbols outside code uses most), BORDER IN (outside code touching it), BORDER OUT (dependencies) and the STATIC STATE it shares. Stops at widely shared code. save: name keeps it; check: name lists changed files outside a saved fence; list: true shows saved fences and their size over time.',
     inputSchema: {
       type: 'object',
       properties: {
         entries: { type: 'array', items: { type: 'string' }, description: 'Entry symbols (ids or names). A type means all its members.' },
+        node: { type: 'string', description: 'An Agent Memory Graph node: its symbols are the entries (if none given) and are checked against the fence.' },
+        full: { type: 'boolean', description: 'Write every row to a file (outside the repo) and return its path.' },
         depth: { type: 'number', description: 'Default 4.' },
         hubLimit: { type: 'number', description: 'Symbols used by more members than this are treated as shared (default 30).' },
         scope: { type: 'array', items: { type: 'string' }, description: 'Only grow into these namespaces or folders.' },
@@ -348,6 +351,7 @@ const TOOLS = [
           required: ['name', 'forbid'],
         },
         remove: { type: 'string', description: 'Name of a rule to delete.' },
+        try: { type: 'object', description: 'A rule like add, only checked: nothing is saved.' },
         only: { type: 'string', description: 'Check only this rule.' },
         limit: { type: 'number', description: 'Uses listed per rule (default 30).' },
         root: ROOT,
@@ -360,12 +364,43 @@ const TOOLS = [
     description: 'C# code: what changed since a commit, member by member (added, removed, signature changed, body changed; not formatting or comments), what those changes reach and which tests to run. For reviewing a branch or your own work.',
     inputSchema: { type: 'object', properties: { base: { type: 'string', description: 'Commit, branch or tag (default HEAD: the uncommitted changes).' }, limit: { type: 'number' }, root: ROOT } },
   },
+  {
+    name: 'deps',
+    description: 'C# code: what a part of the code (projects, folders, namespaces or types) uses outside itself, grouped by namespace / project / folder / type, with counts and example sites; incoming: who outside uses it. Read-only. For outside libraries (UnityEngine...) use rules with try.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'array', items: { type: 'string' }, description: 'The part: project names, folders/ (with a /), namespaces or types.' },
+        to: { type: 'array', items: { type: 'string' }, description: 'Only uses of this part.' },
+        by: { type: 'string', enum: ['namespace', 'project', 'folder', 'type'] },
+        incoming: { type: 'boolean' },
+        tests: { type: 'boolean', description: 'Count test code too.' },
+        limit: { type: 'number' },
+        root: ROOT,
+      },
+      required: ['from'],
+    },
+  },
+  {
+    name: 'status',
+    description: 'C# code: how the code base was loaded: each project with its project file and the .NET it compiles against, Unity copies, load errors, index time and version, and whether edits or a reload are still pending. Check it when an answer looks wrong.',
+    inputSchema: { type: 'object', properties: { root: ROOT } },
+  },
 ].map((t) => ({ timeoutMs: 5 * 60_000, ...t }));
 
 function explain(err) {
   if (err.code === 'ambiguous') return new Error(fmt.ambiguous(err));
   if (err.code === 'loading') return new Error(`${err.message} (Roslyn C# answers from the compiler only; it does not fall back to text search.)`);
   return err;
+}
+
+// ---- the Agent Memory Graph (optional): a node's linked symbols as fence entries
+
+async function memoryNode(root, ref) {
+  if (!avail('agent-memory')) throw new Error('node needs the Agent Memory Graph module.');
+  const n = await vice.modules.call('agent-memory', 'nodeSymbols', [root, ref], { timeoutMs: 30_000 });
+  if (!n) throw new Error(`No memory node "${ref}".`);
+  return n;
 }
 
 // ---- fences (saved per code base)
@@ -477,7 +512,7 @@ const tools = {
   },
   async refs(args, meta) {
     const root = await rootOf(args, meta);
-    return fmt.refs(await query(root, 'refs', { symbol: args.symbol, kind: args.kind, file: args.file, project: args.project, limit: args.limit || 40 }));
+    return fmt.refs(await query(root, 'refs', { symbol: args.symbol, kind: args.kind, use: args.use, file: args.file, project: args.project, limit: args.limit || 40 }));
   },
   async calls(args, meta) {
     const root = await rootOf(args, meta);
@@ -499,10 +534,24 @@ const tools = {
     }
     if (args.check) return fmt.fenceCheck(await checkFence(root, String(args.check)));
     const params = fenceParams(args);
-    if (!params.entries.length) throw new Error('Give entries (the symbols where the topic starts), or check / list.');
-    const r = await query(root, 'fence', { ...params, limit: args.limit || 25 });
+    let node = null;
+    if (args.node) {
+      node = await memoryNode(root, String(args.node));
+      if (!params.entries.length) params.entries = node.symbols;
+    }
+    if (!params.entries.length) throw new Error(node ? `Memory node "${node.path}" links no code: give entries.` : 'Give entries (the symbols where the topic starts), a memory node, or check / list.');
+    const r = await query(root, 'fence', { ...params, limit: args.limit || 25, full: !!args.full, check: node ? node.symbols : [] });
     if (args.save) saveFence(root, String(args.save), { params, metrics: r.metrics, files: r.insideFileList });
-    return fmt.fence(r, args.save);
+    let file = null;
+    if (args.full) {
+      file = path.join(vice.dataDir, 'out', `fence-${String(args.save || (node && node.path) || 'last').replace(/[^\w.-]+/g, '_').slice(0, 60)}.txt`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${fmt.fence(r, args.save, { node: node && node.path })}\n\nINSIDE FILES (all):\n${r.insideFileList.join('\n')}\n`);
+      // the answer itself stays short: first rows only
+      const short = { ...r, inside: r.inside.slice(0, 10), borderIn: r.borderIn.slice(0, 10), borderOut: r.borderOut.slice(0, 10), state: (r.state || []).slice(0, 10), surface: (r.surface || []).slice(0, 10) };
+      return fmt.fence(short, args.save, { node: node && node.path, file });
+    }
+    return fmt.fence(r, args.save, { node: node && node.path });
   },
   async impact(args, meta) {
     const root = await rootOf(args, meta);
@@ -563,6 +612,10 @@ const tools = {
       removeRule(root, String(args.remove));
       return `Removed the rule "${args.remove}". ${readRules(root).length} left.`;
     }
+    if (args.try) {
+      const r = await query(root, 'rules', { rules: [cleanRule({ name: 'try', ...args.try })], limit: args.limit || 30 }, { wait: 300_000 });
+      return fmt2.rules(r, '(not saved)');
+    }
     let only = args.only ? String(args.only) : null;
     if (args.add) only = addRule(root, args.add).name;
     let list = readRules(root);
@@ -574,6 +627,15 @@ const tools = {
   async diff(args, meta) {
     const root = await rootOf(args, meta);
     return fmt2.diff(await diffOf(root, args.base, args.limit));
+  },
+  async deps(args, meta) {
+    const root = await rootOf(args, meta);
+    return fmt2.deps(await query(root, 'deps', { from: arr(args.from), to: arr(args.to), by: args.by || 'namespace', incoming: !!args.incoming, tests: !!args.tests, limit: args.limit || 15 }));
+  },
+  async status(args, meta) {
+    const root = await rootOf(args, meta);
+    const server = await serverFor(root);
+    return fmt2.status(await server.call('status', {}, 30_000));
   },
 };
 
@@ -591,6 +653,7 @@ for (const t of TOOLS) {
 
 vice.exports.handle('rootFor', (_ctx, folder) => (folder ? findRoot(String(folder)) : null));
 vice.exports.handle('resolve', async (_ctx, root, symbols) => query(String(root), 'resolve', { symbols: arr(symbols) }));
+vice.exports.handle('mentions', async (_ctx, root, names) => query(String(root), 'mentions', { names: arr(names) }));
 vice.exports.handle('hashes', async (_ctx, root, ids) => query(String(root), 'hashes', { ids: arr(ids) }));
 vice.exports.handle('info', async (_ctx, root, symbol) => query(String(root), 'info', { symbol, members: 30 }));
 vice.exports.handle('recentRoots', () => vice.storage.get('recentRoots', []));

@@ -8,6 +8,9 @@ namespace CodeIntel;
 
 enum EdgeKind : byte { Call, Read, Write, Create, Ref, Type, Inherit, Implement, Override }
 
+/// <summary>What the code does with the value of a call or read: drops it, tests it, stores it, returns it, passes it on.</summary>
+enum UseCtx : byte { None, Ignored, Discarded, Condition, Assigned, Returned, Argument }
+
 [Flags]
 enum Mod : ushort
 {
@@ -54,6 +57,7 @@ sealed class Edge
     public EdgeKind Kind;
     public required string File;
     public int Line;
+    public UseCtx Use;
 }
 
 sealed class FileRec
@@ -157,10 +161,10 @@ sealed class CodeIndex
         }
 
         var edges = new HashSet<(string, string, EdgeKind, int)>();
-        void AddEdge(string from, string? to, EdgeKind kind, int line)
+        void AddEdge(string from, string? to, EdgeKind kind, int line, UseCtx use = UseCtx.None)
         {
             if (to == null) return;
-            if (edges.Add((from, to, kind, line))) rec.Edges.Add(new Edge { From = from, To = to, Kind = kind, File = path, Line = line });
+            if (edges.Add((from, to, kind, line))) rec.Edges.Add(new Edge { From = from, To = to, Kind = kind, File = path, Line = line, Use = use });
         }
 
         // ---- declarations
@@ -349,7 +353,13 @@ sealed class CodeIndex
                     if (to == null) continue;
                     var from = FromOf(name);
                     if (from == null) continue;
-                    AddEdge(from, to, kind, LineOf(name.SpanStart));
+                    var use = kind switch
+                    {
+                        EdgeKind.Call => UseOf((ExpressionSyntax)access.Parent!, s is IMethodSymbol cm && ProducesValue(cm.ReturnType)),
+                        EdgeKind.Read => UseOf(access, true),
+                        _ => UseCtx.None,
+                    };
+                    AddEdge(from, to, kind, LineOf(name.SpanStart), use);
                     break;
                 }
                 case BaseObjectCreationExpressionSyntax create:
@@ -358,8 +368,9 @@ sealed class CodeIndex
                     var from = FromOf(create);
                     if (from == null) continue;
                     var line = LineOf(create.SpanStart);
-                    AddEdge(from, Target(ctor.OriginalDefinition), EdgeKind.Create, line);
-                    AddEdge(from, Target(ctor.ContainingType.OriginalDefinition), EdgeKind.Create, line);
+                    var use = UseOf(create, true);
+                    AddEdge(from, Target(ctor.OriginalDefinition), EdgeKind.Create, line, use);
+                    AddEdge(from, Target(ctor.ContainingType.OriginalDefinition), EdgeKind.Create, line, use);
                     break;
                 }
                 case ConstructorInitializerSyntax init:
@@ -373,6 +384,81 @@ sealed class CodeIndex
         }
         return result;
     }
+
+    /// <summary>A result worth checking: not void, not a bare Task / ValueTask (awaiting those yields nothing).</summary>
+    static bool ProducesValue(ITypeSymbol? t) =>
+        t != null && t.SpecialType != SpecialType.System_Void && !(t is INamedTypeSymbol { Arity: 0, Name: "Task" or "ValueTask" } nt && nt.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks");
+
+    /// <summary>
+    /// What happens to the value of an expression (a call, a read, a new): climbs through what passes the value on
+    /// (parentheses, casts, !, operators, await, ?:) to where it ends: a statement that drops it, a condition, an
+    /// assignment, a return, an argument. Used as a receiver (x.Foo().Bar) counts as used: None.
+    /// </summary>
+    public static UseCtx UseOf(ExpressionSyntax e, bool producesValue)
+    {
+        SyntaxNode n = e;
+        for (var guard = 0; guard < 64; guard++)
+        {
+            var p = n.Parent;
+            if (p == null) return UseCtx.None;
+            switch (p)
+            {
+                case ParenthesizedExpressionSyntax:
+                case CastExpressionSyntax:
+                case AwaitExpressionSyntax:
+                case BinaryExpressionSyntax:
+                case IsPatternExpressionSyntax:
+                case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression }:
+                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression }:
+                    n = p;
+                    continue;
+                case ConditionalAccessExpressionSyntax ca when ca.WhenNotNull == n:
+                    n = p;
+                    continue;
+                case ConditionalExpressionSyntax ce when ce.Condition != n:
+                    n = p;
+                    continue;
+                case ExpressionStatementSyntax:
+                    return producesValue && e is not AssignmentExpressionSyntax ? UseCtx.Ignored : UseCtx.None;
+                case AssignmentExpressionSyntax a when a.Right == n:
+                    return a.Left is IdentifierNameSyntax { Identifier.Text: "_" } ? UseCtx.Discarded : UseCtx.Assigned;
+                case EqualsValueClauseSyntax:
+                    return UseCtx.Assigned;
+                case ReturnStatementSyntax:
+                case ArrowExpressionClauseSyntax:
+                case YieldStatementSyntax:
+                    return UseCtx.Returned;
+                case LambdaExpressionSyntax l when l.Body == n:
+                    return UseCtx.Returned;
+                case IfStatementSyntax i when i.Condition == n:
+                case WhileStatementSyntax w when w.Condition == n:
+                case DoStatementSyntax d when d.Condition == n:
+                case ForStatementSyntax f when f.Condition == n:
+                case ConditionalExpressionSyntax c when c.Condition == n:
+                case WhenClauseSyntax:
+                case CatchFilterClauseSyntax:
+                case SwitchStatementSyntax ss when ss.Expression == n:
+                case SwitchExpressionSyntax se when se.GoverningExpression == n:
+                    return UseCtx.Condition;
+                case ArgumentSyntax:
+                    return UseCtx.Argument;
+                default:
+                    return UseCtx.None;
+            }
+        }
+        return UseCtx.None;
+    }
+
+    public static string? UseLabel(UseCtx u) => u switch
+    {
+        UseCtx.Ignored => "result ignored",
+        UseCtx.Discarded => "result discarded (_ =)",
+        UseCtx.Condition => "in a condition",
+        UseCtx.Assigned => "assigned",
+        UseCtx.Returned => "returned",
+        UseCtx.Argument => "passed on",
+        _ => null,
+    };
 
     static Mod ModsOf(ISymbol s, SyntaxNode node)
     {

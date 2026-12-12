@@ -105,23 +105,26 @@ static class Rpc
         }
         h.Touch();
         await h.EnsureReady(wait);
+        if (method != "update") await h.CatchUpAsync();
         switch (method)
         {
             case "find": return await h.Locked(() => Task.FromResult(h.Find(Str(p, "query") ?? "", Str(p, "kind"), Str(p, "project"), Int(p, "limit", 20))));
             case "info": return await h.Locked(() => h.Info(Str(p, "symbol") ?? "", Int(p, "members", 60)));
             case "body": return await h.Locked(() => h.Body(Str(p, "symbol") ?? "", Int(p, "maxLines", 150), Int(p, "from", 0)));
-            case "refs": return await h.Locked(() => Task.FromResult(h.Refs(Str(p, "symbol") ?? "", Str(p, "kind"), Str(p, "file"), Str(p, "project"), Bool(p, "related", true), Int(p, "limit", 40))));
+            case "refs": return await h.Locked(() => Task.FromResult(h.Refs(Str(p, "symbol") ?? "", Str(p, "kind"), Str(p, "file"), Str(p, "project"), Bool(p, "related", true), Int(p, "limit", 40), Str(p, "use"))));
             case "calls": return await h.Locked(() => Task.FromResult(h.Calls(Str(p, "symbol") ?? "", Str(p, "direction") ?? "in", Int(p, "depth", 1), Int(p, "limit", 60))));
             case "fence":
                 return await h.Locked(() => Task.FromResult(h.Fence(new Host.FenceOptions
                 {
                     Entries = List(p, "entries"), Depth = Int(p, "depth", 4), HubLimit = Int(p, "hubLimit", 30),
                     Scope = List(p, "scope"), Stop = List(p, "stop"), Tests = Bool(p, "tests", false), Limit = Int(p, "limit", 25),
+                    Full = Bool(p, "full", false), Check = List(p, "check"),
                 })));
-            case "impact": return await h.Locked(() => Task.FromResult(h.Impact(List(p, "symbols"), Int(p, "depth", 4), Int(p, "limit", 40))));
+            case "impact": return await h.Locked(() => h.Impact(List(p, "symbols"), Int(p, "depth", 4), Int(p, "limit", 40)));
             case "diagnostics": return await h.Locked(() => h.Diagnostics(Str(p, "file"), Str(p, "project"), Str(p, "severity") ?? "warning", Bool(p, "analyzers", true), Int(p, "limit", 50)));
             case "rename": return await h.Locked(() => h.Rename(Str(p, "symbol") ?? "", Str(p, "newName") ?? "", Bool(p, "apply", false), Bool(p, "force", false)));
             case "hashes": return await h.Locked(() => Task.FromResult(h.Hashes(List(p, "ids"))));
+            case "mentions": return await h.Locked(() => Task.FromResult(h.Mentions(List(p, "names"))));
             case "resolve": return await h.Locked(() => Task.FromResult(h.ResolveMany(List(p, "symbols"))));
             case "update": return await h.UpdateFilesAsync(List(p, "files").Select(Paths.Norm));
             case "outline": return await h.Locked(() => Task.FromResult(h.Outline(Str(p, "file"), Str(p, "symbol"))));
@@ -130,7 +133,8 @@ static class Rpc
             case "hotspots": return await h.Locked(() => Task.FromResult(h.Hotspots(Str(p, "project"), Str(p, "path"), p["churn"]?.Deserialize<Dictionary<string, int>>(Json), Int(p, "limit", 10))));
             case "hotpaths": return await h.Locked(() => h.Hotpaths(List(p, "from"), Int(p, "depth", 6), Int(p, "limit", 30)));
             case "rules": return await h.Locked(() => h.CheckRules(p["rules"]?.Deserialize<List<Host.Rule>>(Json) ?? new(), Int(p, "limit", 30)));
-            case "diff": return await h.Locked(() => Task.FromResult(h.Diff(Str(p, "base") ?? "", p["files"]?.Deserialize<List<Host.DiffFile>>(Json) ?? new(), Int(p, "limit", 40))));
+            case "deps": return await h.Locked(() => Task.FromResult(h.Deps(List(p, "from"), List(p, "to"), Str(p, "by") ?? "namespace", Bool(p, "incoming", false), Bool(p, "tests", false), Int(p, "limit", 15))));
+            case "diff": return await h.Locked(() => h.Diff(Str(p, "base") ?? "", p["files"]?.Deserialize<List<Host.DiffFile>>(Json) ?? new(), Int(p, "limit", 40)));
             case "map": return await h.Locked(() => Task.FromResult(h.Map(Str(p, "level") ?? "projects", Str(p, "project"), Str(p, "folder"), Int(p, "limit", 250))));
             case "neighborhood": return await h.Locked(() => Task.FromResult(h.Neighborhood(Str(p, "symbol") ?? "", Int(p, "limit", 30))));
             default: throw new UserException($"Unknown method {method}.");

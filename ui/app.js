@@ -1026,9 +1026,13 @@ async function drawFence(params, name = '', out) {
       h('h3', null, 'Surface: what the outside uses most'),
       h('div', { class: 'list' }, r.surface.map((s) => row(s.files, s.kinds, link(s.symbol, s.id), `${s.n} uses`))),
       h('h3', null, 'Border in'),
-      h('div', { class: 'list' }, r.borderIn.map((b) => row(b.n, b.test ? 'tests' : '', h('span', { class: 'mono' }, b.file), b.examples.map((e) => `${e.from} → ${e.to}`).join('; ')))),
+      h('div', { class: 'list' }, r.borderIn.map((b) => row(b.n, b.alsoInside ? 'also inside' : b.test ? 'tests' : '', h('span', { class: 'mono' }, b.file), b.examples.map((e) => `${e.from} → ${e.to}`).join('; ')))),
       h('h3', null, 'Border out'),
       h('div', { class: 'list' }, r.borderOut.map((b) => row(b.n, b.reason, b.type, b.members.join(', ')))),
+      r.state && r.state.length ? h('h3', null, 'Static state it shares') : null,
+      r.state && r.state.length
+        ? h('div', { class: 'list' }, r.state.map((x) => row(x.reads + x.writes, x.mutable ? 'mutable' : 'readonly', link(x.symbol, x.id), `reads ${x.reads}, writes ${x.writes}${x.writtenOutside ? `, written outside ${x.writtenOutside}×` : ''}`)))
+        : null,
     );
     // the fence as a graph: border in → inside files → border out
     const nodes = [];
@@ -1036,7 +1040,7 @@ async function drawFence(params, name = '', out) {
     const short = (f) => f.split('/').pop();
     const col = (list, x, color, mk) => list.forEach((it, i) => nodes.push({ ...mk(it), x, y: (i - (list.length - 1) / 2) * 52, color, big: true }));
     const inside = r.inside.slice(0, 16);
-    const bin = r.borderIn.slice(0, 12);
+    const bin = r.borderIn.filter((b) => !b.alsoInside).slice(0, 12);
     const bout = r.borderOut.slice(0, 12);
     const maxIn = Math.max(1, ...inside.map((f) => f.n));
     col(inside, 0, GRAPH_PALETTE[1], (f) => ({ id: `i:${f.file}`, label: short(f.file), sub: f.types.slice(0, 2).join(', '), r: 7 + 10 * Math.sqrt(f.n / maxIn), tip: `${f.file}\n${f.types.join(', ')}` }));
@@ -1056,7 +1060,7 @@ async function drawFence(params, name = '', out) {
       fenceGraph.setData(nodes, edges, {
         layout: 'columns',
         columns: [
-          { x: -300, y: -(bin.length / 2) * 52 - 34, title: `border in (${r.borderIn.length})` },
+          { x: -300, y: -(bin.length / 2) * 52 - 34, title: `border in (${r.metrics.borderInFiles})` },
           { x: 0, y: -(inside.length / 2) * 52 - 34, title: `inside (${m.insideFiles} files)` },
           { x: 300, y: -(bout.length / 2) * 52 - 34, title: `border out (${r.borderOut.length})` },
         ],

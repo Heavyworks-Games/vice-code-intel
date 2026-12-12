@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unity's copy of the library: the same files, compiled against netstandard (like Unity's generated csproj). -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Lib</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- stale like a Unity csproj before Unity runs again: Money.cs is new, Old.cs was deleted -->
+    <Compile Include="../Lib/Bus.cs" />
+    <Compile Include="../Lib/Road.cs" />
+    <Compile Include="../Lib/Zone.cs" />
+    <Compile Include="../Lib/Mesh.cs" />
+    <Compile Include="../Lib/Old.cs" />
+  </ItemGroup>
+</Project>

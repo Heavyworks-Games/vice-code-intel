@@ -150,6 +150,38 @@ sealed class ProjSnap
         return c;
     }
     public string? MirrorOf { get; set; }            // set while normalizing
+    // A copy of another project (same files) kept only so its users compile against their own .NET library
+    // (Unity's netstandard copy of a net10 library). Never indexed: its files are read from ShadowOf.
+    public bool Shadow { get; set; }
+    public string? ShadowOf { get; set; }
+
+    /// <summary>The reference that defines System.Object for this project (System.Runtime, netstandard or mscorlib), or null.</summary>
+    public string? CoreLib()
+    {
+        foreach (var name in new[] { "System.Runtime.dll", "netstandard.dll", "mscorlib.dll", "System.Private.CoreLib.dll" })
+        {
+            var r = Refs.FirstOrDefault(x => System.IO.Path.GetFileName(x.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (r != null) return r.Path;
+        }
+        return null;
+    }
+
+    /// <summary>Projects whose core library lives in the same folder compile against the same .NET; "" when unknown.</summary>
+    public string CoreFamily() => CoreLib() is string c ? (System.IO.Path.GetDirectoryName(c) ?? "").ToLowerInvariant() : "";
+
+    /// <summary>A short name for the .NET a project compiles against: "net10.0", "Unity netstandard 2.1", ...</summary>
+    public string CoreLabel()
+    {
+        var c = CoreLib();
+        if (c == null) return "?";
+        var parts = c.Replace('\\', '/').Split('/');
+        var dir = parts.Length >= 2 ? parts[^2] : "";
+        var name = System.IO.Path.GetFileNameWithoutExtension(c);
+        var unity = c.Contains("/Unity/", StringComparison.OrdinalIgnoreCase) || c.Contains("\\Unity\\", StringComparison.OrdinalIgnoreCase) || c.Contains("Editor\\Data", StringComparison.OrdinalIgnoreCase) || c.Contains("Editor/Data", StringComparison.OrdinalIgnoreCase);
+        if (c.Contains("Microsoft.NETCore.App.Ref", StringComparison.OrdinalIgnoreCase)) return dir;   // ref/net10.0/System.Runtime.dll
+        if (name.Equals("netstandard", StringComparison.OrdinalIgnoreCase)) return (unity ? "Unity " : "") + "netstandard " + dir;
+        return (unity ? "Unity " : "") + name + " (" + dir + ")";
+    }
 }
 
 sealed class RefSnap
@@ -160,7 +192,7 @@ sealed class RefSnap
 
 sealed class SnapCache
 {
-    public int Version { get; set; } = 3;
+    public int Version { get; set; } = 4;
     public string Fingerprint { get; set; } = "";
     public List<string> Solutions { get; set; } = new();
     public List<ProjSnap> Projects { get; set; } = new();
@@ -227,7 +259,10 @@ static class MsBuildLoad
                 WarnAsError = co?.GeneralDiagnosticOption == ReportDiagnostic.Error,
                 DiagOptions = co?.SpecificDiagnosticOptions.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()) ?? new(),
             };
-            try { snap.SdkStyle = File.ReadAllText(snap.FilePath).Contains("Sdk=\"", StringComparison.OrdinalIgnoreCase); } catch { }
+            var text = "";
+            try { text = File.ReadAllText(snap.FilePath); } catch { }
+            snap.SdkStyle = text.Contains("Sdk=\"", StringComparison.OrdinalIgnoreCase);
+            if (Unity.IsGeneratedCsproj(text)) Unity.OwnSettings(snap, text);
             if (snap.SdkStyle)
             {
                 var dir = Path.GetDirectoryName(snap.FilePath)!;
@@ -256,7 +291,8 @@ static class Normalizer
             foreach (var p in g) if (p != keep) redirect[p.Key] = keep.Key;
             notes.Add($"{Path.GetFileName(keep.FilePath)} targets {g.Count()} frameworks: using {keep.Name}.");
         }
-        list = Apply(list, redirect);
+        list = Apply(list, redirect, root, notes);
+        redirect.Clear();
 
         // 2. Unity assemblies get their file list from the .asmdef folders on disk (Unity's csproj files go stale)
         Unity.Sync(list, root, notes);
@@ -266,6 +302,7 @@ static class Normalizer
         var owner = new Dictionary<string, ProjSnap>(Paths.Cmp);
         foreach (var p in list.OrderByDescending(p => p.SdkStyle).ThenBy(p => list.IndexOf(p)))
         {
+            if (p.Shadow) continue;
             var srcDocs = p.Docs.Where(d => !IsGenerated(d)).ToList();
             if (srcDocs.Count >= 5)
             {
@@ -279,23 +316,58 @@ static class Normalizer
             }
             foreach (var d in srcDocs) owner.TryAdd(d, p);
         }
-        return Apply(list, redirect);
+        return Apply(list, redirect, root, notes);
     }
 
     public static bool IsGenerated(string path) =>
         path.Contains("\\obj\\", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".AssemblyInfo.cs", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".GlobalUsings.g.cs", StringComparison.OrdinalIgnoreCase);
 
-    static List<ProjSnap> Apply(List<ProjSnap> list, Dictionary<string, string> redirect)
+    /// <summary>
+    /// Points references at the kept copy of each redirected project. A user that compiles against another .NET than
+    /// the kept copy (a Unity assembly using the net10 library through Unity's netstandard copy) keeps its own copy as a
+    /// shadow: binding it to the net10 copy would split BCL types (ReadOnlySpan from System.Runtime 10 is not Unity's)
+    /// and show compile errors that do not exist. Shadow files are the same files, so symbol ids stay the same.
+    /// </summary>
+    static List<ProjSnap> Apply(List<ProjSnap> list, Dictionary<string, string> redirect, string root, List<string> notes)
     {
         string Final(string k) { var seen = 0; while (redirect.TryGetValue(k, out var n) && seen++ < 20) k = n; return k; }
-        var kept = list.Where(p => !redirect.ContainsKey(p.Key)).ToList();
-        foreach (var p in kept)
+        var byKey = list.GroupBy(p => p.Key).ToDictionary(g => g.Key, g => g.First());
+        var shadows = new HashSet<string>();
+        var work = new Queue<ProjSnap>(list.Where(p => !redirect.ContainsKey(p.Key)));
+        var done = new HashSet<string>();
+        while (work.Count > 0)
         {
+            var p = work.Dequeue();
+            if (!done.Add(p.Key)) continue;
+            var fam = p.CoreFamily();
             p.ProjectRefs = p.ProjectRefs
-                .Select(r => new RefSnap { Path = Final(r.Path), Aliases = r.Aliases })
+                .Select(r =>
+                {
+                    var f = Final(r.Path);
+                    if (f != r.Path && fam.Length > 0 && byKey.TryGetValue(r.Path, out var orig) && byKey.TryGetValue(f, out var canon)
+                        && canon.CoreFamily() is { Length: > 0 } cf && cf != fam && orig.CoreFamily() is { Length: > 0 } of && of != cf)
+                    {
+                        if (shadows.Add(orig.Key))
+                        {
+                            orig.Shadow = true;
+                            orig.ShadowOf = f;
+                            // the same files as the kept copy, whose list is fresh: Unity's generated csproj lags behind
+                            // new and deleted files until Unity runs again; only its references (its .NET) are its own
+                            orig.Docs = canon.Docs.Where(d => !IsGenerated(d)).Concat(orig.Docs.Where(IsGenerated)).Distinct(Paths.Cmp).ToList();
+                            work.Enqueue(orig);
+                            notes.Add($"{Paths.Rel(orig.FilePath, root)} ({orig.CoreLabel()}) is kept for its users that do not compile against {canon.CoreLabel()}; its symbols are read from {Paths.Rel(canon.FilePath, root)} ({canon.CoreLabel()}).");
+                        }
+                        return new RefSnap { Path = r.Path, Aliases = r.Aliases };
+                    }
+                    return new RefSnap { Path = f, Aliases = r.Aliases };
+                })
                 .Where(r => r.Path != p.Key)
                 .GroupBy(r => r.Path).Select(g => g.First()).ToList();
+        }
+        var kept = list.Where(p => !redirect.ContainsKey(p.Key) || shadows.Contains(p.Key)).ToList();
+        foreach (var p in kept)
+        {
             // a redirected reference may now also arrive as a DLL (Unity's ScriptAssemblies copy): drop that DLL
             var names = new HashSet<string>(p.ProjectRefs.Select(r => kept.FirstOrDefault(k => k.Key == r.Path)?.AssemblyName ?? ""), Paths.Cmp);
             p.Refs = p.Refs.Where(r => !names.Contains(Path.GetFileNameWithoutExtension(r.Path))).ToList();
@@ -314,6 +386,34 @@ static class Unity
         public string ProjectDir = "";
         public Dictionary<string, string> AsmdefDirs = new(Paths.Cmp);        // assembly name -> folder
         public List<(string dir, string assembly)> Roots = new();             // asmdef and asmref folders, deepest first
+    }
+
+    /// <summary>A csproj Unity (or its IDE package) wrote: legacy style, compiled by Unity from its own settings.</summary>
+    public static bool IsGeneratedCsproj(string text) =>
+        text.Contains("generated_by_unity", StringComparison.OrdinalIgnoreCase) || text.Contains("E097FAD1-6243-4DAD-9C02-E9B9EFC3FFC1", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// MSBuild imports Directory.Build.props late for these legacy projects, so a repository's props (often
+    /// TreatWarningsAsErrors for its SDK projects) override the csproj's own values. Unity never reads that file:
+    /// take warnings-as-errors, language version and nullable from the csproj, as Unity compiles it.
+    /// </summary>
+    public static void OwnSettings(ProjSnap snap, string text)
+    {
+        static string? Prop(string text, string name)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(text, $"<{name}>\\s*([^<]*?)\\s*</{name}>");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+        snap.WarnAsError = string.Equals(Prop(text, "TreatWarningsAsErrors"), "true", StringComparison.OrdinalIgnoreCase);
+        if (Prop(text, "LangVersion") is string lv && Microsoft.CodeAnalysis.CSharp.LanguageVersionFacts.TryParse(lv, out var v)) snap.LangVersion = v.ToString();
+        var n = Prop(text, "Nullable");
+        snap.Nullable = n?.ToLowerInvariant() switch
+        {
+            "enable" => "Enable",
+            "warnings" => "Warnings",
+            "annotations" => "Annotations",
+            _ => "Disable",
+        };
     }
 
     public static Layout? Find(string projectDir)
@@ -413,7 +513,61 @@ static class Unity
                 p.Docs = outside.Concat(files).Distinct(Paths.Cmp).ToList();
                 if (added + removed > 0) notes.Add($"Unity {p.AssemblyName}: csproj is stale ({added} new, {removed} deleted files): using the .asmdef folders.");
             }
+            foreach (var p in g) SyncPackage(p, layout, notes);
         }
+    }
+
+    /// <summary>
+    /// A local package (outside Assets and outside Unity's read-only package cache, e.g. "file:../Packages/X") goes stale
+    /// the same way: its files are the .cs files of its .asmdef folder, minus subfolders with their own .asmdef.
+    /// </summary>
+    static void SyncPackage(ProjSnap p, Layout layout, List<string> notes)
+    {
+        var assets = Path.Combine(layout.ProjectDir, "Assets");
+        var cache = Path.Combine(layout.ProjectDir, "Library");
+        var pkg = p.Docs.Where(d => !Paths.Under(d, assets) && !Paths.Under(d, cache) && !Normalizer.IsGenerated(d)).ToList();
+        if (pkg.Count == 0) return;
+        var dir = AsmdefDirOf(Path.GetDirectoryName(pkg[0])!, p.AssemblyName);
+        if (dir == null) return;
+        var others = new List<string>();
+        var fresh = new List<string>();
+        foreach (var f in Walk(dir))
+        {
+            if (f.EndsWith(".asmdef", StringComparison.OrdinalIgnoreCase) && !Paths.Cmp.Equals(Paths.Norm(Path.GetDirectoryName(f)!), dir))
+                others.Add(Paths.Norm(Path.GetDirectoryName(f)!));
+            else if (f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) fresh.Add(Paths.Norm(f));
+        }
+        fresh = fresh.Where(f => !others.Any(o => Paths.Under(f, o))).ToList();
+        var old = new HashSet<string>(p.Docs.Where(d => Paths.Under(d, dir)), Paths.Cmp);
+        var set = new HashSet<string>(fresh, Paths.Cmp);
+        var added = fresh.Count(f => !old.Contains(f));
+        var removed = old.Count(f => !set.Contains(f));
+        if (added + removed == 0) return;
+        p.Docs = p.Docs.Where(d => !Paths.Under(d, dir)).Concat(fresh).Distinct(Paths.Cmp).ToList();
+        notes.Add($"Unity {p.AssemblyName}: csproj is stale ({added} new, {removed} deleted files): using its package's .asmdef folder.");
+    }
+
+    /// <summary>The folder of the .asmdef named <paramref name="assembly"/> at or above <paramref name="dir"/>, or null.</summary>
+    static string? AsmdefDirOf(string dir, string assembly)
+    {
+        for (var d = dir; d != null; d = Path.GetDirectoryName(d))
+        {
+            string[] defs;
+            try { defs = Directory.GetFiles(d, "*.asmdef"); } catch { return null; }
+            if (defs.Length == 0) continue;
+            foreach (var f in defs)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(f), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+                    var name = doc.RootElement.TryGetProperty("name", out var n) ? n.GetString() : null;
+                    if (string.Equals(name ?? Path.GetFileNameWithoutExtension(f), assembly, StringComparison.OrdinalIgnoreCase)) return Paths.Norm(d);
+                }
+                catch { }
+            }
+            return null; // the nearest .asmdef is another assembly's
+        }
+        return null;
     }
 }
 
@@ -446,8 +600,9 @@ static class Reconciler
     }
 
     /// <summary>The project a new .cs file belongs to (Unity: by .asmdef; SDK projects: the deepest project folder).</summary>
-    public static ProjSnap? OwnerOf(List<ProjSnap> list, string file, Func<string, Unity.Layout?> layoutOf)
+    public static ProjSnap? OwnerOf(List<ProjSnap> all, string file, Func<string, Unity.Layout?> layoutOf)
     {
+        var list = all.Where(p => !p.Shadow).ToList();
         foreach (var g in list.GroupBy(p => Path.GetDirectoryName(p.FilePath)!, Paths.Cmp))
         {
             var layout = layoutOf(g.Key);

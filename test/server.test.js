@@ -215,6 +215,97 @@ test('map and neighborhood', async () => {
   assert.ok(n.nodes.some((x) => x.role === 'in' && x.isTest));
 });
 
+test('refs: what is done with each value (ignored, condition, returned, discarded)', async () => {
+  const r = await q('refs', { symbol: 'Economy.TrySpend' });
+  const use = (from) => (r.items.find((i) => i.from.startsWith(from)) || {}).use;
+  assert.equal(use('Clerk.ApplyBuy'), 'result ignored');
+  assert.equal(use('Cart.Buy'), 'in a condition', 'if (!wallet.TrySpend(price)) through IWallet');
+  assert.equal(use('Economy.TrySpend(int, long)'), 'returned');
+  assert.equal(r.byUse['result ignored'], 1);
+  const ignored = await q('refs', { symbol: 'Economy.TrySpend', use: 'ignored' });
+  assert.deepEqual(ignored.items.map((i) => i.from), ['Clerk.ApplyBuy(long)']);
+  const affords = await q('refs', { symbol: 'Economy.Affords' });
+  assert.ok(affords.items.some((i) => i.from.startsWith('Clerk.ApplyRefund') && i.use === 'result discarded (_ =)'));
+  const buy = await q('refs', { symbol: 'Cart.Buy' });
+  assert.ok(buy.items.some((i) => i.from.startsWith('CartTests.BuyingSpends') && i.use === 'result ignored'));
+  const callers = await q('calls', { symbol: 'M:Shop.Economy.TrySpend(System.Int64)~System.Boolean', direction: 'in' });
+  assert.equal(callers.items.find((i) => i.display.startsWith('Clerk.ApplyBuy')).use, 'result ignored');
+});
+
+test('impact: tests that build the command a switch hands to the change', async () => {
+  const r = await q('impact', { symbols: ['Clerk.ApplyBuy'], depth: 1 });
+  assert.equal(r.dispatch.length, 1);
+  assert.equal(r.dispatch[0].key, 'OrderKind.Buy');
+  assert.deepEqual(r.dispatch[0].switchIn, ['Clerk.Handle(Order)']);
+  assert.deepEqual(r.dispatch[0].names, ['ClerkTests.BuyTakesMoney']);
+  const run = r.testRuns.find((t) => t.project === 'Shop.Tests');
+  assert.match(run.command, /BuyTakesMoney/);
+  assert.doesNotMatch(run.command, /RefundAddsMoney/, 'the other case is not this change');
+});
+
+test('fence: files that are also inside are not border, static state, a node held against it', async () => {
+  const r = await q('fence', { entries: ['Clerk.Handle'] });
+  const mixed = r.borderIn.find((b) => b.file === 'src/Shop/Orders.cs');
+  assert.ok(mixed && mixed.alsoInside, 'the Clerk constructor is outside, but its file is inside');
+  assert.equal(r.borderIn.filter((b) => !b.alsoInside).length, r.metrics.borderInFiles);
+  assert.ok(r.inside.every((f) => f.project === 'Shop'));
+  const tax = r.state.find((s) => s.symbol === 'Prices.Tax');
+  assert.ok(tax && tax.mutable && tax.reads === 1 && tax.writes === 0);
+  const full = await q('fence', { entries: ['Clerk.Handle'], full: true, check: ['T:Shop.Clerk', 'M:Shop.Store.Report(Shop.Economy)~System.Int64', 'M:Shop.Gone'] });
+  assert.ok(full.check.inside.includes('Clerk'));
+  assert.ok(full.check.outside.some((o) => o.symbol === 'Store.Report(Economy)'));
+  assert.deepEqual(full.check.unknown, ['M:Shop.Gone']);
+  assert.ok(full.check.filesNotInNode.some((f) => f.file === 'src/Shop/Economy.cs'));
+});
+
+test('deps: what a part uses and who uses it, read-only', async () => {
+  const out = await q('deps', { from: ['Shop.Clerk'], by: 'type' });
+  const eco = out.groups.find((g) => g.name === 'Shop.Economy');
+  assert.ok(eco && eco.top.some((t) => t.symbol.startsWith('Economy.TrySpend')));
+  assert.ok(out.groups.some((g) => g.name === 'Shop.Prices'));
+  const tests = await q('deps', { from: ['Shop.Clerk'], incoming: true, tests: true, by: 'project' });
+  assert.ok(tests.groups.some((g) => g.name === 'Shop.Tests'));
+  const none = await q('deps', { from: ['Shop.Clerk'], incoming: true, by: 'project' });
+  assert.ok(!none.groups.some((g) => g.name === 'Shop.Tests'), 'tests left out by default');
+});
+
+test('info: types from outside the code, with the assembly each project gets them from', async () => {
+  const r = await q('info', { symbol: 'System.ReadOnlySpan' });
+  assert.equal(r.outside, true);
+  const span = r.items[0];
+  assert.match(span.display, /ReadOnlySpan<T>/);
+  assert.match(span.from[0].assembly, /^System\.Runtime, Version=/);
+  assert.ok(span.from[0].projects.includes('Shop'));
+  const join = await q('info', { symbol: 'String.Join' });
+  assert.ok(join.items.length > 1 && join.items.every((i) => i.kind === 'method'));
+});
+
+test('status: projects with their .NET, index version; answers wait for files saved just before', async () => {
+  const st = await q('status');
+  const shop = st.projects.find((p) => p.name === 'Shop');
+  assert.match(shop.net, /^net\d+\.\d+$/);
+  assert.equal(shop.file, 'src/Shop/Shop.csproj');
+  assert.ok(st.projects.find((p) => p.name === 'Shop.Tests').refs.includes('Shop'));
+  const v = st.indexVersion;
+  write('src/Shop/Fresh.cs', 'namespace Shop;\npublic static class FreshThing { public static int One() => 1; }\n');
+  const found = await q('find', { query: 'FreshThing' }); // no update call, no waiting: the answer catches up
+  assert.equal(found.total, 1);
+  assert.ok((await q('status')).indexVersion > v);
+  fs.rmSync(path.join(root, 'src/Shop/Fresh.cs'));
+  assert.equal((await q('find', { query: 'FreshThing' })).total, 0);
+});
+
+test('mentions: names in prose that are code, and Type.Member that is not', async () => {
+  const r = await q('mentions', { names: ['Economy.TrySpend', 'Economy.Nope', 'Banana', 'Clerk'] });
+  const by = Object.fromEntries(r.map((m) => [m.name, m]));
+  assert.equal(by['Economy.TrySpend'].ids.length, 2);
+  assert.equal(by['Economy.Nope'].ids.length, 0);
+  assert.equal(by['Economy.Nope'].typeExists, true);
+  assert.equal(by.Banana.ids.length, 0);
+  assert.equal(by.Banana.typeExists, false);
+  assert.deepEqual(by.Clerk.ids, ['T:Shop.Clerk']);
+});
+
 test('edits on disk are picked up by the watcher', { timeout: 60_000 }, async () => {
   const before = (await q('refs', { symbol: 'Economy.Affords' })).total;
   write('src/Shop/Cart.cs', read('src/Shop/Cart.cs').replace('public static long Report', 'public static bool Rich(Economy e) => e.Affords(1000);\n\n    public static long Report'));

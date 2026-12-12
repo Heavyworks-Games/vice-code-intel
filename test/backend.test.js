@@ -41,8 +41,8 @@ test('tool specs pass the Agent Tools rules and stay cheap', () => {
     assert.ok(JSON.stringify(t.inputSchema).length < 20000);
     tokens += Math.ceil(JSON.stringify({ name: `roslyn_${t.name}`, description: t.description, inputSchema: t.inputSchema }).length / 4) + 8;
   }
-  assert.ok(TOOLS.length <= 16);
-  assert.ok(tokens < 3000, `all tools cost about ${tokens} tokens`);
+  assert.ok(TOOLS.length <= 18);
+  assert.ok(tokens < 3600, `all tools cost about ${tokens} tokens`);
 });
 
 test('findRoot: the solution folder above or the git root', () => {

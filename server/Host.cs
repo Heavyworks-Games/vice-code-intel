@@ -29,6 +29,9 @@ sealed partial class Host
     public DateTime LastUpdate;
     public bool FromCache;
     public int Generation;
+    public bool Reloading;          // project files changed: a reload runs while the old index keeps answering
+    public int IndexVersion;        // +1 for every applied change
+    public long LastUpdateMs;       // how long the last change took to apply
 
     readonly SemaphoreSlim gate = new(1, 1);
     readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -67,11 +70,13 @@ sealed partial class Host
             if (!await gate.WaitAsync(0)) return;
             try
             {
-                var docs = Solution.Projects.GroupBy(p => p.Name).ToDictionary(g => g.Key,
-                    g => g.First().Documents.Select(d => d.FilePath).Where(f => f != null).Select(f => f!).ToList());
-                Projects = Projects.Select(p => docs.TryGetValue(p.Name, out var d) ? p.WithDocs(d) : p).ToList();
-                Solution = WorkspaceBuilder.Build(Projects).ws.CurrentSolution;
+                var docs = new Dictionary<string, List<string>>();
+                foreach (var p in Solution.Projects)
+                    if (snapOf.TryGetValue(p.Id, out var snap)) docs[snap.Key] = p.Documents.Select(d => d.FilePath).Where(f => f != null).Select(f => f!).ToList();
+                Projects = Projects.Select(p => docs.TryGetValue(p.Key, out var d) ? p.WithDocs(d) : p).ToList();
+                Solution = BuildSolution(Projects);
                 FixProjects(Index, Solution);
+                lock (probes) probes.Clear();
             }
             finally { gate.Release(); }
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
@@ -118,6 +123,7 @@ sealed partial class Host
         var gen = ++Generation;
         var initial = State != "ready"; // a reload keeps answering from the old index until the new one is done
         void Phase(string s) { if (initial) State = s; }
+        if (!initial) Reloading = true;
         try
         {
             var sw = Stopwatch.StartNew();
@@ -158,7 +164,7 @@ sealed partial class Host
             var projects = Normalizer.Normalize(raw, Root, notes);
             Reconciler.Reconcile(projects, notes);
             layouts.Clear();
-            var solution = WorkspaceBuilder.Build(projects).ws.CurrentSolution;
+            var solution = BuildSolution(projects);
             ReadMs = sw.ElapsedMilliseconds;
 
             Phase("indexing");
@@ -194,7 +200,7 @@ sealed partial class Host
                 Index = index;
                 indexKey = key;
                 // a full build compiled everything: start from a solution without compilations (they come back on demand)
-                Solution = fresh ? WorkspaceBuilder.Build(projects).ws.CurrentSolution : solution;
+                Solution = fresh ? BuildSolution(projects) : solution;
                 FixProjects(Index, Solution);
                 if (!fresh && changed.Count + removed.Count > 0)
                 {
@@ -202,6 +208,8 @@ sealed partial class Host
                     await RefreshAsync(changed, removed);
                 }
                 IndexMs = sw.ElapsedMilliseconds;
+                IndexVersion++;
+                Reloading = false;
                 State = "ready";
                 Error = null;
                 ReadyAt = LastUpdate = DateTime.Now;
@@ -217,6 +225,7 @@ sealed partial class Host
         catch (Exception ex)
         {
             if (gen != Generation) return;
+            Reloading = false;
             if (State == "ready") { emit(new { @event = "log", message = "Reload failed, keeping the previous index: " + ex.Message }); return; }
             State = "error";
             Error = ex is UserException ? ex.Message : ex.ToString();
@@ -224,10 +233,42 @@ sealed partial class Host
         }
     }
 
-    /// <summary>Symbols loaded from disk know their project by name; give them the live project ids.</summary>
-    static void FixProjects(CodeIndex index, Solution solution)
+    // ---------------------------------------------------------------- projects of a built solution
+
+    /// <summary>The project data behind each Roslyn project id (ids of earlier builds stay: a few bytes each).</summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<ProjectId, ProjSnap> snapOf = new();
+
+    Solution BuildSolution(List<ProjSnap> projects)
     {
-        var byName = solution.Projects.GroupBy(p => p.Name).ToDictionary(g => g.Key, g => g.First().Id);
+        var (ws, ids) = WorkspaceBuilder.Build(projects);
+        foreach (var p in projects) snapOf[ids[p.Key]] = p;
+        return ws.CurrentSolution;
+    }
+
+    /// <summary>A copy kept only so its users compile against their own .NET (see Normalizer.Apply): never indexed, never asked.</summary>
+    public bool IsShadow(Project p) => snapOf.TryGetValue(p.Id, out var s) && s.Shadow;
+
+    Project? ProjectOfKey(Solution sol, string key) => sol.Projects.FirstOrDefault(p => snapOf.TryGetValue(p.Id, out var s) && s.Key == key);
+
+    /// <summary>The document of a file, from its real project (not from a shadow copy).</summary>
+    public Document? DocOf(string path, Solution? sol = null)
+    {
+        sol ??= Solution;
+        Document? fallback = null;
+        foreach (var id in sol.GetDocumentIdsWithFilePath(path))
+        {
+            var d = sol.GetDocument(id);
+            if (d == null) continue;
+            if (!IsShadow(d.Project)) return d;
+            fallback ??= d;
+        }
+        return fallback;
+    }
+
+    /// <summary>Symbols loaded from disk know their project by name; give them the live project ids.</summary>
+    void FixProjects(CodeIndex index, Solution solution)
+    {
+        var byName = solution.Projects.Where(p => !IsShadow(p)).GroupBy(p => p.Name).ToDictionary(g => g.Key, g => g.First().Id);
         foreach (var s in index.Symbols.Values) s.ProjectId = byName.TryGetValue(s.Project, out var id) ? id : null;
     }
 
@@ -235,12 +276,15 @@ sealed partial class Host
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in solution.Projects)
+        {
+            if (IsShadow(p)) continue;
             foreach (var d in p.Documents)
             {
                 if (d.FilePath == null) continue;
                 var path = Paths.Norm(d.FilePath);
                 if (Indexable(path) && seen.Add(path)) yield return (p, d, path);
             }
+        }
     }
 
     /// <summary>Re-reads changed files (the solution already holds their text) and the files that used what they removed. Caller holds the gate.</summary>
@@ -290,7 +334,7 @@ sealed partial class Host
     {
         var index = new CodeIndex();
         foreach (var p in solution.Projects)
-            if (p.Name.Contains("Test", StringComparison.OrdinalIgnoreCase)) index.TestProjects.Add(p.Name);
+            if (!IsShadow(p) && p.Name.Contains("Test", StringComparison.OrdinalIgnoreCase)) index.TestProjects.Add(p.Name);
         var work = IndexableDocs(solution).Select(x => (x.project, x.doc)).ToList();
         var done = 0;
         var results = new System.Collections.Concurrent.ConcurrentBag<CodeIndex.FileResult>();
@@ -321,6 +365,8 @@ sealed partial class Host
     readonly HashSet<string> pending = new(StringComparer.OrdinalIgnoreCase);
     Timer? flushTimer;
     bool reloadPending;
+    long lastEventTicks;
+    Task flushTask = Task.CompletedTask;
 
     static readonly string[] StructureExts = { ".csproj", ".sln", ".slnx", ".props", ".targets", ".asmdef", ".asmref" };
 
@@ -358,6 +404,7 @@ sealed partial class Host
         {
             if (isStructure) reloadPending = true;
             else pending.Add(full);
+            lastEventTicks = DateTime.UtcNow.Ticks;
         }
         Schedule(isStructure ? 3000 : 400);
     }
@@ -366,9 +413,46 @@ sealed partial class Host
     {
         lock (pending)
         {
-            flushTimer ??= new Timer(_ => _ = FlushAsync(), null, Timeout.Infinite, Timeout.Infinite);
+            flushTimer ??= new Timer(_ => _ = RunFlush(), null, Timeout.Infinite, Timeout.Infinite);
             flushTimer.Change(ms, Timeout.Infinite);
         }
+    }
+
+    /// <summary>Flushes run one after another; a question can wait for the one running.</summary>
+    Task RunFlush()
+    {
+        lock (pending)
+        {
+            flushTask = flushTask.ContinueWith(_ => FlushAsync(), TaskScheduler.Default).Unwrap();
+            return flushTask;
+        }
+    }
+
+    /// <summary>
+    /// Before answering: apply the edits saved just before the question (an agent edits a file, then asks).
+    /// Waits for the file events to settle (at most about a second), so an answer never comes from the code before the edit.
+    /// Changed project files only start a reload: the old index answers until it is done (status says so).
+    /// </summary>
+    public async Task CatchUpAsync()
+    {
+        if (State != "ready" || watcher == null) return;
+        for (var i = 0; ; i++)
+        {
+            long last;
+            int files;
+            bool reload;
+            Task running;
+            lock (pending) { last = lastEventTicks; files = pending.Count; reload = reloadPending; running = flushTask; }
+            if (files == 0 && !reload)
+            {
+                if (!running.IsCompleted) await running;
+                return;
+            }
+            var quiet = (DateTime.UtcNow.Ticks - last) / TimeSpan.TicksPerMillisecond;
+            if (quiet >= 150 || i >= 8) break;
+            await Task.Delay((int)Math.Max(20, 150 - quiet));
+        }
+        await RunFlush();
     }
 
     async Task FlushAsync()
@@ -389,7 +473,7 @@ sealed partial class Host
             {
                 // project structure changed: re-read (the content fingerprint skips MSBuild when nothing really changed)
                 emit(new { @event = "log", message = "Project files changed: reloading" });
-                await ReloadAsync(force: false);
+                _ = ReloadAsync(force: false);
                 return;
             }
             if (files.Length > 0) await UpdateFilesAsync(files);
@@ -453,10 +537,18 @@ sealed partial class Host
                     else
                     {
                         var owner = Reconciler.OwnerOf(Projects, path, LayoutOf);
-                        var project = owner == null ? null : sol.Projects.FirstOrDefault(p => p.Name == owner.Name && Paths.Cmp.Equals(p.FilePath, owner.FilePath));
+                        var project = owner == null ? null : ProjectOfKey(sol, owner.Key);
                         if (project == null) continue;
                         sol = sol.AddDocument(DocumentId.CreateNewId(project.Id), Path.GetFileName(path), text, filePath: path);
                         owner!.Docs.Add(path);
+                        // its shadow copies compile the same folders: give them the new file too
+                        var dir = Path.GetDirectoryName(path);
+                        foreach (var sh in Projects.Where(x => x.Shadow && x.ShadowOf == owner.Key && x.Docs.Any(d => Paths.Cmp.Equals(Path.GetDirectoryName(d), dir))))
+                            if (ProjectOfKey(sol, sh.Key) is Project sp)
+                            {
+                                sol = sol.AddDocument(DocumentId.CreateNewId(sp.Id), Path.GetFileName(path), text, filePath: path);
+                                sh.Docs.Add(path);
+                            }
                         touched.Add(path);
                     }
                 }
@@ -472,6 +564,8 @@ sealed partial class Host
 
             var dependents = await RefreshAsync(touched, removed);
             LastUpdate = DateTime.Now;
+            IndexVersion++;
+            LastUpdateMs = sw.ElapsedMilliseconds;
             SaveIndexSoon(30_000);
             var result = new { files = touched.Count + removed.Count, dependents, ms = sw.ElapsedMilliseconds };
             emit(new { @event = "updated", result.files, result.dependents, result.ms });
@@ -481,8 +575,7 @@ sealed partial class Host
 
     async Task<IEnumerable<string>> ReindexAsync(string path)
     {
-        var id = Solution.GetDocumentIdsWithFilePath(path).FirstOrDefault();
-        var doc = id == null ? null : Solution.GetDocument(id);
+        var doc = DocOf(path);
         if (doc == null) { Index.RemoveFile(path); return Array.Empty<string>(); }
         var comp = await doc.Project.GetCompilationAsync();
         var tree = await doc.GetSyntaxTreeAsync();
