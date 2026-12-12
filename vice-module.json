@@ -1,7 +1,7 @@
 {
   "id": "code-intel",
   "name": "Code Intel",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "C# code questions answered by the compiler (Roslyn) for AI agents: find, references with read/write, callers, fences around a topic, change impact with the tests to run, diagnostics and safe rename. No grep, no whole files.",
   "author": "HeavyWorks Games",
   "icon": "icon.svg",

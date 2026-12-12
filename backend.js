@@ -448,6 +448,7 @@ vice.exports.handle('rootFor', (_ctx, folder) => (folder ? findRoot(String(folde
 vice.exports.handle('resolve', async (_ctx, root, symbols) => query(String(root), 'resolve', { symbols: arr(symbols) }));
 vice.exports.handle('hashes', async (_ctx, root, ids) => query(String(root), 'hashes', { ids: arr(ids) }));
 vice.exports.handle('info', async (_ctx, root, symbol) => query(String(root), 'info', { symbol, members: 30 }));
+vice.exports.handle('recentRoots', () => vice.storage.get('recentRoots', []));
 vice.exports.handle('status', (_ctx, root) => {
   const e = root ? servers.get(key(root)) : null;
   return e ? { state: e.server.state, progress: e.server.progress } : { state: 'stopped' };
