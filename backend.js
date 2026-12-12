@@ -189,6 +189,10 @@ const arr = (v) => (Array.isArray(v) ? v : v === undefined || v === null || v ==
 const ROOT = { type: 'string', description: "The code base folder. Default: the session's project." };
 const SYMBOL = { type: 'string', description: 'A symbol id (from an earlier answer) or a name: Type, Type.Member, Namespace.Type.Member.' };
 
+// One line every agent session gets (Agent Tools adds it to the session instructions).
+const HINT =
+  'C# code (a folder with a .sln or .slnx): use the roslyn_* tools instead of grep, find or reading whole .cs files: roslyn_find / roslyn_refs / roslyn_calls to locate and trace, roslyn_outline or roslyn_body to read, roslyn_impact before a change, roslyn_diagnostics after it.';
+
 const TOOLS = [
   {
     name: 'find',
@@ -598,7 +602,7 @@ vice.exports.handle('status', (_ctx, root) => {
 async function registerTools() {
   try {
     if (!avail('agent-tools')) return;
-    await vice.modules.call('agent-tools', 'registerTools', [TOOLS]);
+    await vice.modules.call('agent-tools', 'registerTools', [TOOLS, { hint: HINT }]);
   } catch (err) {
     vice.log('agent-tools registration skipped:', err && (err.code || err.message));
   }

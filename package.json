@@ -1,6 +1,6 @@
 {
   "name": "vice-roslyn",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "license": "UNLICENSED",
   "description": "Roslyn C# module for Vice: C# answers for AI agents from the compiler (Roslyn).",
