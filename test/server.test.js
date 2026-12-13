@@ -367,3 +367,22 @@ test('a restart loads the saved index and re-reads only what changed', { timeout
   const money = await q('refs', { symbol: 'F:Shop.Economy.Money', file: 'Extra.cs' });
   assert.equal(money.total, 1);
 });
+
+test('a folder without a solution is tried again: once a solution appears, it loads', { timeout: 10 * 60_000 }, async () => {
+  const late = path.join(work, 'Late');
+  fs.mkdirSync(late, { recursive: true });
+  const s = new CodeServer({ dll, root: late, cacheDir: path.join(work, 'cache-late') });
+  s.start();
+  try {
+    await assert.rejects(() => s.call('find', { query: 'Economy', wait: 60_000 }, 120_000), /no \.sln or \.slnx/);
+    // the solution is added after the failed load (as when a user drops one in)
+    fs.cpSync(path.join(root, 'Shop.sln'), path.join(late, 'Shop.sln'));
+    fs.cpSync(path.join(root, 'src'), path.join(late, 'src'), { recursive: true });
+    fs.cpSync(path.join(root, 'tests'), path.join(late, 'tests'), { recursive: true });
+    await new Promise((r) => setTimeout(r, 5500));
+    const r = await s.call('find', { query: 'Economy', wait: 300_000 }, 400_000);
+    assert.equal(r.items[0].id, 'T:Shop.Economy');
+  } finally {
+    s.stop();
+  }
+});

@@ -19,6 +19,8 @@ sealed partial class Host
     public string State = "starting";     // starting | reading | indexing | ready | error
     public string Progress = "";
     public string? Error;
+    DateTime errorAt;               // when the load failed: after RetryAfter, the next question tries again
+    static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(5);
     public List<string> Solutions = new();
     public List<string> Notes = new();
     public List<ProjSnap> Projects = new();
@@ -96,6 +98,13 @@ sealed partial class Host
     public async Task EnsureReady(int waitMs)
     {
         if (State == "ready") return;
+        // A failed load is not final: a solution may have been added, or a project file fixed, since.
+        if (State == "error" && DateTime.UtcNow - errorAt >= RetryAfter)
+        {
+            State = "starting";
+            Error = null;
+            _ = LoadAsync(force: false);
+        }
         if (State == "error") throw new UserException($"Roslyn C# could not load {Root}: {Error}");
         if (waitMs > 0) await Task.WhenAny(ready.Task, Task.Delay(waitMs));
         if (State == "ready") return;
@@ -228,6 +237,7 @@ sealed partial class Host
             Reloading = false;
             if (State == "ready") { emit(new { @event = "log", message = "Reload failed, keeping the previous index: " + ex.Message }); return; }
             State = "error";
+            errorAt = DateTime.UtcNow;
             Error = ex is UserException ? ex.Message : ex.ToString();
             emit(new { @event = "error", message = Error });
         }
